@@ -1,0 +1,24 @@
+{
+  // Yesterlore: one Cloudflare Worker serves the site (public/) and the API, with a D1 database,
+  // an R2 bucket for voice recordings, Workers AI for writing recordings out, and an hourly reminder job.
+  // Everything here fits the Workers Free plan.
+  "name": "yesterlore",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/", "/k/*", "/api/*", "/audio/*", "/manifest.webmanifest"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "yesterlore",
+      "database_id": "b546f3fe-472c-4ce9-9560-83feb664e7ca",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "yesterlore-audio" }],
+  "ai": { "binding": "AI" },
+  "triggers": { "crons": ["0 * * * *"] }
+}
