@@ -11,6 +11,8 @@
 // Many families share the site. Each is started from a single-use invitation made by the site owner, and
 // every read and write is tied to the signed-in person's own family.
 
+import { together, bookPayload } from './together.js';
+
 const COOKIE = 'yl';
 const COOKIE_DAYS = 400;
 const MAX_AUDIO_BYTES = 30 * 1024 * 1024;
@@ -100,8 +102,8 @@ async function route(request, env, ctx) {
 
   if (path === '/manifest.webmanifest') return manifest(env, url);
   if (path === '/' && method === 'GET') return appShell(request, env);
-  // Starting a family from an invitation, and the site owner's page, are screens of the same app.
-  if ((path === '/owner' || path.startsWith('/start/')) && method === 'GET') {
+  // Starting a family from an invitation, the site owner's page, and the public promises page are screens of the same app.
+  if ((path === '/owner' || path === '/about' || path.startsWith('/start/')) && method === 'GET') {
     const res = await env.ASSETS.fetch(new Request(url.origin + '/', request));
     const out = new Response(res.body, res);
     out.headers.set('cache-control', 'no-store');
@@ -357,6 +359,10 @@ async function api(request, env, ctx, url, path, method) {
   }
 
   const me = await requirePerson(request, env);
+
+  // People, quotes and story books: how the family's answers come together (src/together.js).
+  const shared = await together({ json, HttpError, body, clean, TRACKS, requireAdmin }, request, env, ctx, url, path, method, me);
+  if (shared) return shared;
 
   if (path === '/api/me' && method === 'GET') {
     ctx.waitUntil(touch(env, me, url.origin));
@@ -849,15 +855,38 @@ async function exportData(env, me, origin) {
     `SELECT v.answer_id, v.body, v.created_at FROM answer_revisions v JOIN answers a ON a.id = v.answer_id
      WHERE ${where} ORDER BY v.id`
   ).bind(arg).all();
+  const about = await env.DB.prepare(
+    `SELECT m.answer_id, s.name FROM mentions m JOIN subjects s ON s.id = m.subject_id JOIN answers a ON a.id = m.answer_id
+     WHERE ${where} AND m.source != 'no' ORDER BY s.name`
+  ).bind(arg).all();
+  const quoted = await env.DB.prepare(
+    `SELECT qt.answer_id, qt.text FROM quotes qt JOIN answers a ON a.id = qt.answer_id WHERE ${where} ORDER BY qt.id`
+  ).bind(arg).all();
+  // Story books belong to the whole family, so everyone's copy includes them.
+  const bookRows = await env.DB.prepare('SELECT * FROM books WHERE family_id = ? ORDER BY id').bind(me.family_id).all();
+  const books = [];
+  for (const b of bookRows.results) {
+    const full = await bookPayload(env, b);
+    books.push({
+      id: full.id, title: full.title, madeAt: full.made, options: full.options,
+      file: `books/${String(full.id).padStart(2, '0')}-${fileSafe(full.title)}.html`,
+      // Checked direct quotes are marked [[Q:answer number]]words[[/Q]]; everything else is retold.
+      chapters: full.chapters.map((c) => ({ title: c.title, text: c.body })),
+      sources: full.sources,
+    });
+  }
   return {
     app: 'Yesterlore',
     format: 1,
     exportedAt: new Date().toISOString(),
     family: me.family_name,
     scope: whole ? 'family' : 'mine',
+    books,
     answers: answers.results.map((a) => ({
       id: a.id, person: a.person, day: a.day, track: TRACKS[a.track] || a.track, question: a.question,
       words: a.body, machineTranscript: a.transcript, createdAt: a.created_at, updatedAt: a.updated_at,
+      about: about.results.filter((x) => x.answer_id === a.id).map((x) => x.name),
+      quotes: quoted.results.filter((x) => x.answer_id === a.id).map((x) => x.text),
       earlierVersions: revs.results.filter((v) => v.answer_id === a.id).map((v) => ({ words: v.body, replacedAt: v.created_at })),
       recordings: recs.results.filter((r) => r.answer_id === a.id).map((r) => ({
         id: r.id, type: r.audio_type, bytes: r.audio_bytes, recordedAt: r.created_at, machineTranscript: r.transcript,
@@ -887,6 +916,11 @@ async function writeBackup(env) {
     answers: 'SELECT * FROM answers',
     recordings: 'SELECT * FROM recordings',
     answer_revisions: 'SELECT * FROM answer_revisions',
+    subjects: 'SELECT * FROM subjects',
+    mentions: 'SELECT * FROM mentions',
+    quotes: 'SELECT * FROM quotes',
+    books: 'SELECT * FROM books',
+    book_chapters: 'SELECT * FROM book_chapters',
   };
   const out = { app: 'Yesterlore', kind: 'database-backup', format: 1, writtenAt: new Date().toISOString(), tables: {} };
   for (const [name, sql] of Object.entries(tables)) out.tables[name] = (await env.DB.prepare(sql).all()).results;

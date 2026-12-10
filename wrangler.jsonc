@@ -13,7 +13,7 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/k/*", "/start/*", "/owner", "/api/*", "/audio/*", "/manifest.webmanifest"]
+    "run_worker_first": ["/", "/k/*", "/start/*", "/owner", "/about", "/api/*", "/audio/*", "/manifest.webmanifest"]
   },
   // THE PERMANENT ADDRESS. Home-screen installs, sign-ins and reminders all belong to the address a person
   // first opened, so relatives are only ever given this one. The Worker sends every other address here

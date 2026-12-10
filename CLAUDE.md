@@ -14,6 +14,16 @@ families' relatives, some of them elderly, on phones. What they record cannot be
    in `public/app.js`), and the daily database copy in the bucket (`backups/`). If a change would break any of
    these, or change the export format, say so before making it.
 
+## What we promise in public
+- `/about` (the `PROMISES` list in `public/app.js`) tells every family how their stories are kept. Each line is a
+  promise and must stay true of the code. Any change to what happens to people's words, who can see them, or
+  which outside services receive them updates that page in the same pull request. Say so when asking for a go.
+- A direct quote is shown as a quote only if it is word for word in the answer it cites. That check lives in
+  code (`checkQuotes`, `readAnswer` in `src/together.js`). Never rely on the model for it, and never loosen it.
+- Story books and quotes never change an answer. They are new rows beside the originals.
+- Family words go to two outside services only: Cloudflare Workers AI (writing out recordings) and the Anthropic
+  API (reading answers, writing books). Adding another needs Guido's go and a line on `/about`.
+
 ## Families are separate
 - Every read and write is tied to the signed-in person's `family_id`. Any new query that touches people, answers,
   recordings, prompts or audio must carry that check. Test a change with two families and confirm neither can
@@ -41,7 +51,7 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 ## Safety
 - Sign-in and the owner page fail closed. With no `SETUP_CODE` secret, the owner page refuses, so no invitations
   can be made. Do not add a fallback that opens it.
-- No secrets in `wrangler.jsonc` or anywhere in the repo. `SETUP_CODE` lives in the Cloudflare dashboard.
+- No secrets in `wrangler.jsonc` or anywhere in the repo. `SETUP_CODE` and `ANTHROPIC_API_KEY` live in the Cloudflare dashboard.
   Do not print personal links, invitation links, recovery codes or the owner code in chat.
 - Personal links, invitation codes and recovery codes are keys. Never log them, and keep them out of the daily backup.
   Recovery codes are stored only as hashes.

@@ -26,6 +26,15 @@ One Cloudflare Worker serves the site (`public/`) and the API (`src/worker.js`),
 - **Sign-in renews itself**: each visit extends it another 400 days. Anyone can send their own link to themselves for a new phone.
 - **One permanent address.** Home-screen installs, sign-ins and reminders belong to the address a person first opened. On the live site the Worker sends every other address (www, workers.dev) to `CANONICAL_HOST`. Never change it.
 
+## How the stories come together (`src/together.js`)
+- **Family tab.** Everyone in a family can read and hear the whole family's stories.
+- **People.** Each member has an entry, and so does anyone the family talks about (an ancestor, a neighbor). A person's page gathers every story they told and every story told about them, whoever told it. Organizers can fix a name, add a note on who someone is, and combine two entries that are the same person. The teller or an organizer can say by hand who a story is about, or that it is not about someone.
+- **Direct quotes.** One or two vivid lines are lifted from each answer. A line is stored and shown as a quote only if it appears in the answer word for word; `checkQuotes` and `readAnswer` enforce this in code.
+- **Story books.** An organizer chooses a length, who it is for, optionally one person and a central theme. The book is planned, then written one chapter per request so a dropped connection loses at most one chapter. Any quote the model offers that is not word for word from the answer it cites is removed. Books are kept; a new one never replaces an old one. Three new books per family per day.
+- **Claude does the reading and writing** through the Anthropic API. The key is the `ANTHROPIC_API_KEY` secret in the Cloudflare dashboard (production, and separately for Previews). With no key these features say they are switched off and everything else works. Models are set at the top of `src/together.js` and can be overridden with `READ_MODEL` and `WRITE_MODEL` variables.
+- **The public promises page** (`/about`, the `PROMISES` list in `public/app.js`) says in plain words how stories are kept. It must stay true of the code.
+- The backup download and the daily database copy include people, who each story is about, quotes and every book.
+
 ## Families, invitations and codes
 - **Starting a family is by invitation.** The site owner opens `/owner`, enters the owner code, and makes an invitation link (`/start/<code>`). It works once, for 30 days. Whoever opens it names their family and becomes its organizer.
 - **The owner code** is the `SETUP_CODE` secret in the Cloudflare dashboard. With no secret set, the owner page refuses (fail closed). Eight wrong codes lock it for an hour. It makes invitations and shows an overview of families (people, answers, recording space used). It does not open any family's words or recordings and is not a recovery code.
@@ -48,4 +57,4 @@ The repo is connected to Cloudflare: a push to `main` deploys; any other branch 
 - Notifications are sent empty; the phone fetches today's question itself to show it. No story content passes through the push services.
 - Recordings are private to the family: `/audio/*` checks the signed-in person's family on every request.
 - The backup zip is built in the browser and holds up to about 4 GB; past that it needs splitting by year.
-- Later stages: generated follow-up questions (stage 2), the shared family feed (stage 3), compiling chapters and export to Word or PDF (stage 4).
+- Later: generated follow-up questions, and export of story books to Word or PDF.
