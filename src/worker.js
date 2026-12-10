@@ -253,8 +253,8 @@ async function manifest(env, url) {
     start_url: person ? '/k/' + encodeURIComponent(person.token) : '/',
     scope: '/',
     display: 'standalone',
-    background_color: '#f6f0e4',
-    theme_color: '#f6f0e4',
+    background_color: '#d9e4e8',
+    theme_color: '#d9e4e8',
     icons: [
       { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
       { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
