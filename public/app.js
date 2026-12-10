@@ -21,6 +21,7 @@
     editing: null,     // id of the story being edited
     waiting: 0,        // recordings on this phone that the server does not have yet
     backup: null,      // { done, total } while a backup is being gathered
+    recovery: '',      // a recovery code just made, shown until the organizer says it is saved
   };
 
   /* ---------- small helpers ---------- */
@@ -186,6 +187,8 @@
 
   async function start() {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+    if (location.pathname === '/owner') return renderOwner();
+    if (location.pathname.startsWith('/start/')) return renderStart(location.pathname.slice(7));
     try {
       state.me = await api('/api/me');
     } catch (err) {
@@ -227,33 +230,11 @@
 
   /* ---------- signed out ---------- */
 
-  async function renderSignedOut() {
-    let setup = { needed: false, locked: false };
-    try { setup = await api('/api/setup'); } catch (e) {}
+  const brandHead = `<h1 class="brand">Yesterlore</h1><p class="lede">One question a day. Your family story, in your own words.</p>`;
+
+  function renderSignedOut() {
     const bad = new URLSearchParams(location.search).get('link') === 'bad';
-    const head = `<h1 class="brand">Yesterlore</h1><p class="lede">One question a day. Your family story, in your own words.</p>`;
-    if (setup.needed) {
-      app.innerHTML = `<main class="page narrow">${head}
-        <form id="setup" class="card">
-          <h2>Set up your family</h2>
-          ${setup.locked ? '<p class="error">Setup is locked. Add a setup code in Cloudflare first, then come back.</p>' : ''}
-          <label>Setup code<input name="code" required autocomplete="off" autocapitalize="off" ${setup.locked ? 'disabled' : ''}></label>
-          <label>Family name<input name="family" required maxlength="80" placeholder="The Sanchez family" autocomplete="off"></label>
-          <label>Your first name<input name="name" required maxlength="60" autocomplete="given-name"></label>
-          <button class="btn primary" type="submit" ${setup.locked ? 'disabled' : ''}>Start</button>
-          <p class="error" id="setup-error" role="alert"></p>
-        </form></main>`;
-      document.getElementById('setup').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const f = new FormData(e.target);
-        try {
-          await api('/api/setup', { method: 'POST', json: { code: f.get('code'), family: f.get('family'), name: f.get('name'), tz: tzNow() } });
-          location.href = '/';
-        } catch (err) { document.getElementById('setup-error').textContent = err.message; }
-      });
-      return;
-    }
-    app.innerHTML = `<main class="page narrow">${head}
+    app.innerHTML = `<main class="page narrow">${brandHead}
       <form id="paste" class="card">
         <h2>${bad ? 'That link did not work' : 'Open your personal link'}</h2>
         <p>${bad ? 'It may have been replaced. Ask your family organizer for a new one, or paste it here.' : 'Your family organizer sent you a private link. Tap it, or paste it here.'}</p>
@@ -261,13 +242,14 @@
         <button class="btn primary" type="submit">Sign in</button>
         <p class="error" id="paste-error" role="alert"></p>
       </form>
-      <details class="card quiet"><summary>I am the organizer and lost my link</summary>
+      <details class="card quiet"><summary>I am an organizer and lost my link</summary>
         <form id="recover">
-          <p>Enter the setup code you saved in Cloudflare.</p>
-          <label>Setup code<input name="code" required autocomplete="off" autocapitalize="off"></label>
+          <p>Enter the recovery code you saved when you started your family.</p>
+          <label>Recovery code<input name="code" required autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
           <button class="btn" type="submit">Sign me back in</button>
           <p class="error" id="recover-error" role="alert"></p>
-        </form></details></main>`;
+        </form></details>
+      <p class="muted foot">New families join Yesterlore by invitation.</p></main>`;
     document.getElementById('paste').addEventListener('submit', (e) => {
       e.preventDefault();
       const raw = String(new FormData(e.target).get('link') || '').trim();
@@ -282,6 +264,102 @@
         location.href = '/';
       } catch (err) { document.getElementById('recover-error').textContent = err.message; }
     });
+  }
+
+  // The one time a recovery code is shown. The organizer must say it is saved before going on.
+  function recoveryCard(code, doneLabel) {
+    return `<section class="card"><h2>Save your family's recovery code</h2>
+      <p>This is the only way back in if you lose your own link. It is shown once. Write it down or save it somewhere safe.</p>
+      <p class="code" id="the-code">${esc(code)}</p>
+      <div class="row"><button class="btn" type="button" id="copy-code">Copy it</button></div>
+      <label class="check"><input type="checkbox" id="code-saved"> I have saved this code</label>
+      <button class="btn primary" type="button" id="code-done" disabled>${esc(doneLabel)}</button></section>`;
+  }
+  // The card's buttons are handled by the page-wide listeners below, so they keep working however often
+  // the page is redrawn.
+  let shownCode = '';
+  let afterCode = null;
+  function wireRecoveryCard(code, onDone) { shownCode = code; afterCode = onDone; }
+
+  /* ---------- starting a family from an invitation ---------- */
+
+  async function renderStart(invite) {
+    let valid = false;
+    try { valid = (await api('/api/invites/' + encodeURIComponent(invite))).valid; } catch (e) {}
+    if (!valid) {
+      app.innerHTML = `<main class="page narrow">${brandHead}<section class="card"><h2>This invitation is no longer good</h2>
+        <p>It has already been used, or it has expired. Please ask whoever sent it for a new one.</p>
+        <p><a class="link" href="/">I already have a personal link</a></p></section></main>`;
+      return;
+    }
+    app.innerHTML = `<main class="page narrow">${brandHead}
+      <form id="start" class="card">
+        <h2>Start your family's Yesterlore</h2>
+        <p>You will be the organizer: you add relatives and send each one their private link.</p>
+        <label>Family name<input name="family" required maxlength="80" placeholder="The Rivera family" autocomplete="off"></label>
+        <label>Your first name<input name="name" required maxlength="60" autocomplete="given-name"></label>
+        <button class="btn primary" type="submit">Start</button>
+        <p class="error" id="start-error" role="alert"></p>
+      </form></main>`;
+    document.getElementById('start').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try {
+        const out = await api('/api/families', { method: 'POST', json: { invite, family: f.get('family'), name: f.get('name'), tz: tzNow() } });
+        app.innerHTML = `<main class="page narrow">${brandHead}${recoveryCard(out.recoveryCode, 'Continue to Yesterlore')}</main>`;
+        wireRecoveryCard(out.recoveryCode, () => { location.href = '/'; });
+        window.scrollTo(0, 0);
+      } catch (err) { document.getElementById('start-error').textContent = err.message; }
+    });
+  }
+
+  /* ---------- the site owner's page: invitations and an overview ---------- */
+
+  function renderOwner() {
+    let code = '';
+    const size = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / 1048576) + ' MB';
+    const ask = (error) => {
+      app.innerHTML = `<main class="page narrow">${brandHead}
+        <form id="owner-in" class="card"><h2>Site owner</h2>
+          <label>Owner code<input name="code" type="password" required autocomplete="off"></label>
+          <button class="btn primary" type="submit">Open</button>
+          <p class="error" role="alert">${esc(error || '')}</p></form></main>`;
+      document.getElementById('owner-in').addEventListener('submit', (e) => { e.preventDefault(); code = String(new FormData(e.target).get('code')); load(); });
+    };
+    const load = async (notice) => {
+      let data;
+      try { data = await api('/api/owner/overview', { method: 'POST', json: { code } }); }
+      catch (err) { return ask(err.message); }
+      app.innerHTML = `<main class="page">
+        <h1 class="hello">Yesterlore families</h1>
+        ${notice ? `<p class="saved">${esc(notice)}</p>` : ''}
+        <section class="card"><h2>Invite a family</h2>
+          <p class="muted">Each invitation starts one family and works once, for ${data.inviteDays} days. Send it to the person who will organize that family.</p>
+          <form id="invite" class="row add"><label class="grow">Who is it for? (only you see this)<input name="note" maxlength="80" placeholder="The Riveras" autocomplete="off"></label>
+            <button class="btn primary" type="submit">Make invitation</button></form>
+          ${data.invites.length ? `<ul class="people">${data.invites.map((i) => `<li><div><strong>${esc(i.note || 'Unnamed invitation')}</strong><span class="muted">not used yet</span></div>
+            <div class="row"><button class="btn small" data-share="${esc(i.link)}" data-note="${esc(i.note)}">Send invitation</button><button class="link danger" data-revoke="${i.id}">Cancel it</button></div></li>`).join('')}</ul>` : ''}
+        </section>
+        <section class="card"><h2>Families</h2>
+          ${data.families.length ? `<ul class="people">${data.families.map((f) => `<li><div><strong>${esc(f.name)}</strong>
+            <span class="muted">${f.people} ${f.people === 1 ? 'person' : 'people'} · ${f.answers} ${f.answers === 1 ? 'answer' : 'answers'} · ${size(f.bytes)} of ${size(f.capBytes)} recording space</span></div></li>`).join('')}</ul>`
+            : '<p class="muted">No families yet. Make an invitation above, and use the first one yourself.</p>'}
+          <p class="muted tip">This page shows counts and sizes only. A family's words and recordings are visible only to that family.</p>
+        </section></main>`;
+      document.getElementById('invite').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try { await api('/api/owner/invites', { method: 'POST', json: { code, note: new FormData(e.target).get('note') } }); load('Invitation made. Send it from the list below.'); }
+        catch (err) { load(err.message); }
+      });
+      app.querySelectorAll('[data-share]').forEach((btn) => btn.addEventListener('click', () => shareText(
+        `You are invited to start your family's Yesterlore: one question a day, answered by voice or typing, building toward a family memoir. Open this link to begin (it works once): ${btn.dataset.share}`,
+        'Copied. Paste it into a message.')));
+      app.querySelectorAll('[data-revoke]').forEach((btn) => btn.addEventListener('click', async () => {
+        if (!window.confirm('Cancel this invitation? The link will stop working.')) return;
+        try { await api('/api/owner/invites/' + btn.dataset.revoke + '/revoke', { method: 'POST', json: { code } }); load('Invitation cancelled.'); } catch (err) { load(err.message); }
+      }));
+    };
+    ask();
   }
 
   /* ---------- main render ---------- */
@@ -474,7 +552,8 @@
       idle();
     } catch (err) {
       if (err.audioSaved) { mine(err.payload); idle(err.message); }
-      else idle('Your recording is safe on this phone, but it could not be sent yet. It will go as soon as there is a connection.');
+      else if (err.offline) idle('Your recording is safe on this phone, but it could not be sent yet. It will go as soon as there is a connection.');
+      else idle('Your recording is safe on this phone, but it could not be saved online. ' + err.message);
     }
     busyTakes.delete(item.take);
     state.stories = null;
@@ -572,9 +651,11 @@
             <label class="grow">Add a family member<input name="name" required maxlength="60" placeholder="First name" autocomplete="off"></label>
             <button class="btn primary" type="submit">Add</button>
           </form>
-          <p class="muted tip">A second organizer can send links and download backups if you are not around. If you ever lose your own link, the setup code saved in Cloudflare signs you back in.</p></section>`;
+          <p class="muted tip">A second organizer can send links and download backups if you are not around. If you ever lose your own link, your family's recovery code signs you back in.</p>
+          <button class="link" data-act="new-recovery">Make a new recovery code</button></section>`;
       }
     }
+    if (state.recovery) return `<h1 class="hello">Settings</h1>${recoveryCard(state.recovery, 'Done')}`;
     return `<h1 class="hello">Settings</h1>
       <section class="card"><h2>You</h2>
         <form id="profile">
@@ -749,7 +830,17 @@
 
   /* ---------- events ---------- */
 
+  app.addEventListener('change', (e) => {
+    if (e.target.id === 'code-saved') document.getElementById('code-done').disabled = !e.target.checked;
+  });
+
   app.addEventListener('click', async (e) => {
+    if (e.target.id === 'copy-code') {
+      try { await navigator.clipboard.writeText(shownCode); e.target.textContent = 'Copied'; }
+      catch (err) { window.prompt('Copy this code:', shownCode); }
+      return;
+    }
+    if (e.target.id === 'code-done') { const next = afterCode; shownCode = ''; afterCode = null; if (next) next(); return; }
     const tab = e.target.closest('[data-tab]');
     if (tab) {
       if (state.rec.phase === 'recording') return flash('Stop your recording first.');
@@ -782,6 +873,13 @@
       if (act === 'push-off') { await pushOff(); return render(); }
       if (act === 'push-test') { const r = await api('/api/push/test', { method: 'POST', json: {} }); return flash(r.delivered ? 'Sent. It should appear in a moment.' : 'The test could not be delivered. Try turning reminders off and on again.'); }
       if (act === 'backup') return downloadBackup();
+      if (act === 'new-recovery') {
+        if (!window.confirm("Make a new recovery code for your family? The old code will stop working.")) return;
+        state.recovery = (await api('/api/family/recovery', { method: 'POST', json: {} })).recoveryCode;
+        render();
+        wireRecoveryCard(state.recovery, () => { state.recovery = ''; render(); });
+        return window.scrollTo(0, 0);
+      }
       if (act === 'my-link') return shareText(`My Yesterlore link (keep this private): ${state.me.link}`, 'Copied. Paste it somewhere safe, like a note to yourself.');
       if (act === 'edit') { state.editing = id; return render(); }
       if (act === 'edit-cancel') { state.editing = null; return render(); }

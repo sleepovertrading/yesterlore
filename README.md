@@ -1,6 +1,6 @@
 # Yesterlore
 
-One question a day. Each family member answers by voice or by typing, and the answers build toward a family memoir.
+One question a day. Each family member answers by voice or by typing, and the answers build toward a family memoir. Many families share the site at https://yesterlore.com; each sees only its own.
 
 One Cloudflare Worker serves the site (`public/`) and the API (`src/worker.js`), backed by a D1 database (`migrations/`), an R2 bucket for voice recordings, Workers AI for writing recordings out, and an hourly job. It fits the Workers Free plan and uses no outside services. Rules for working on it are in `CLAUDE.md`.
 
@@ -21,13 +21,16 @@ One Cloudflare Worker serves the site (`public/`) and the API (`src/worker.js`),
 
 ## Continuity: always able to get in, always able to get out
 - **Backup download** (Settings, "Keep a copy"): one zip with `stories.html` (readable in any browser, plays the audio), `stories.json` (the same as data, with earlier versions and transcripts) and `audio/` (every take). Organizers get the whole family; anyone else gets their own. Built on the device from `GET /api/export`.
-- **Organizer recovery**: an organizer who loses their link signs back in with the setup code (`POST /api/recover`).
+- **Organizer recovery**: an organizer who loses their link signs back in with their family's recovery code (`POST /api/recover`). The code is shown once when the family starts, stored only as a hash, and can be replaced from Settings.
 - **More than one organizer**: any organizer can make another, and no one can remove their own role, so the family always has one.
 - **Sign-in renews itself**: each visit extends it another 400 days. Anyone can send their own link to themselves for a new phone.
-- **One permanent address.** Home-screen installs, sign-ins and reminders belong to the address a person first opened. Give relatives only the production domain, and never change it.
+- **One permanent address.** Home-screen installs, sign-ins and reminders belong to the address a person first opened. On the live site the Worker sends every other address (www, workers.dev) to `CANONICAL_HOST`. Never change it.
 
-## Setup code (fail closed)
-First-time setup and organizer recovery both require `SETUP_CODE`, a secret set in the Cloudflare dashboard. With no secret set, both refuse. Eight wrong codes lock both for an hour.
+## Families, invitations and codes
+- **Starting a family is by invitation.** The site owner opens `/owner`, enters the owner code, and makes an invitation link (`/start/<code>`). It works once, for 30 days. Whoever opens it names their family and becomes its organizer.
+- **The owner code** is the `SETUP_CODE` secret in the Cloudflare dashboard. With no secret set, the owner page refuses (fail closed). Eight wrong codes lock it for an hour. It makes invitations and shows an overview of families (people, answers, recording space used). It does not open any family's words or recordings and is not a recovery code.
+- **Each family is separate.** Every query is tied to the signed-in person's family: people, answers, recordings, exports and organizer actions.
+- **Each family has a cap on recording space** (`families.storage_cap_bytes`, 2 GB by default), because all families share one bucket. A recording that would go over is refused with a plain message and stays safe on the phone.
 
 ## Run locally
     npm install

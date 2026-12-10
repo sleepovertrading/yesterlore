@@ -1,17 +1,27 @@
 # Yesterlore: notes for Claude
 
 A family memoir app: one question a day, answered by voice or typing. Read `README.md` for how it is built.
-The people using it are Guido's relatives, some of them elderly, on phones. What they record cannot be recreated.
+Many families share the site, each started by an invitation from Guido, the site owner. The people using it are
+families' relatives, some of them elderly, on phones. What they record cannot be recreated.
 
 ## The two rules
 1. **Storage.** Nothing a person says or writes is ever thrown away. Recordings are never deleted or overwritten
    (`recordings`, unique object keys). The written words are never overwritten without the old version being filed
    first (`answer_revisions`, always through `saveBody`). "Remove" on a person stops their link and keeps their work.
    Do not add a delete path for answers, recordings or bucket objects without Guido asking for it in so many words.
-2. **Continuity.** The family must always be able to get back in and get everything out. Keep working: personal
-   links, the organizer recovery code, more than one organizer, the backup download (`/api/export` + the zip built
+2. **Continuity.** A family must always be able to get back in and get everything out. Keep working: personal
+   links, each family's recovery code, more than one organizer, the backup download (`/api/export` + the zip built
    in `public/app.js`), and the daily database copy in the bucket (`backups/`). If a change would break any of
    these, or change the export format, say so before making it.
+
+## Families are separate
+- Every read and write is tied to the signed-in person's `family_id`. Any new query that touches people, answers,
+  recordings, prompts or audio must carry that check. Test a change with two families and confirm neither can
+  see, hear, export or change the other's.
+- The owner page (`/owner`, the `SETUP_CODE` secret) shows counts and sizes only. Never add a way for the owner
+  code to read or sign in to a family.
+- Starting a family is by single-use invitation. Do not add open sign-up without Guido asking for it; it needs
+  a privacy page, terms, abuse protection and a deletion path first.
 
 ## Scope
 - This repo is only Yesterlore. Do not touch Guido's other repos or their Cloudflare resources
@@ -29,25 +39,28 @@ The people using it are Guido's relatives, some of them elderly, on phones. What
 - Docs-only changes need no deploy decision but still go through a branch.
 
 ## Safety
-- Sign-in and setup fail closed. With no `SETUP_CODE` secret, setup and organizer recovery refuse. Do not add a
-  fallback that opens them.
+- Sign-in and the owner page fail closed. With no `SETUP_CODE` secret, the owner page refuses, so no invitations
+  can be made. Do not add a fallback that opens it.
 - No secrets in `wrangler.jsonc` or anywhere in the repo. `SETUP_CODE` lives in the Cloudflare dashboard.
-  Do not print personal links or the setup code in chat.
-- Personal links are the keys to accounts. Never log them, and keep them out of the daily backup.
+  Do not print personal links, invitation links, recovery codes or the owner code in chat.
+- Personal links, invitation codes and recovery codes are keys. Never log them, and keep them out of the daily backup.
+  Recovery codes are stored only as hashes.
 - `/audio/*` checks the signed-in person's family on every request. Keep it that way.
 - The site's address is permanent once relatives have it: installs, sign-ins and reminders are tied to it.
   Do not change the production domain.
 
 ## Before the first upload (done once)
 - [x] Guido: repo `sleepovertrading/yesterlore` exists (2026-12-09).
-- [ ] Guido: repo connected to Cloudflare with branch builds on.
-- [ ] Guido: `SETUP_CODE` secret added for production and for Previews.
+- [x] Guido: repo connected to Cloudflare (2026-12-09).
+- [x] Guido: `SETUP_CODE` secret added (2026-12-09). It is now the site owner's code; a long phrase unrelated to the app is recommended.
 - [x] Claude: test database `yesterlore-test` and bucket `yesterlore-test-audio` created (2026-12-09); `previews` block in `wrangler.jsonc`.
 - [x] Claude: migrations 0001 to 0003 applied to both the real and the test database (2026-12-09).
-- [ ] Guido: `yesterlore.com` active in Cloudflare; then the `routes` block is uncommented.
+- [x] Guido: `yesterlore.com` active in Cloudflare (2026-12-10). `routes` and `CANONICAL_HOST` set in `wrangler.jsonc`.
+- [ ] Guido: first family started from an invitation made at `/owner`.
 - [ ] Together: recording, transcription and reminders tested on an iPhone before any relative gets a link.
 
 ## Checks before asking for a go
 - `node --check src/worker.js public/app.js public/sw.js`
-- Run locally (`README.md`) and walk through: setup with the code, record, re-record, edit the words,
-  My stories, download a backup and open it, send a link, sign in with that link.
+- Run locally (`README.md`) and walk through: make an invitation at `/owner`, start a family from it, save the
+  recovery code, record, re-record, edit the words, My stories, download a backup and open it, send a link,
+  sign in with that link, recover with the recovery code. Then repeat with a second family and check isolation.
