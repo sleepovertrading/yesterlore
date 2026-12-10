@@ -342,7 +342,7 @@
         </section>
         <section class="card"><h2>Families</h2>
           ${data.families.length ? `<ul class="people">${data.families.map((f) => `<li><div><strong>${esc(f.name)}</strong>
-            <span class="muted">${f.people} ${f.people === 1 ? 'person' : 'people'} · ${f.answers} ${f.answers === 1 ? 'answer' : 'answers'} · ${size(f.bytes)} of ${size(f.capBytes)} recording space</span></div></li>`).join('')}</ul>`
+            <span class="muted">${f.people} ${f.people === 1 ? 'person' : 'people'}, ${f.answers} ${f.answers === 1 ? 'answer' : 'answers'}, ${size(f.bytes)} of ${size(f.capBytes)} recording space</span></div></li>`).join('')}</ul>`
             : '<p class="muted">No families yet. Make an invitation above, and use the first one yourself.</p>'}
           <p class="muted tip">This page shows counts and sizes only. A family's words and recordings are visible only to that family.</p>
         </section></main>`;
@@ -417,7 +417,7 @@
     const question = `<p class="track">${esc(p.trackName)}</p><h2 class="question">${esc(p.question)}</h2>`;
 
     if (p.status === 'skipped') {
-      return `${head}<section class="card">${question}
+      return `${head}<section class="card indexed">${question}
         <p class="muted">You skipped today. This question will come round again another day.</p>
         <button class="btn" data-act="unskip">Answer it after all</button></section>${reminderCard()}`;
     }
@@ -444,14 +444,14 @@
 
     const answered = !!a;
     return `${head}
-      <section class="card">${question}
+      <section class="card indexed">${question}
         ${answered && !unsaved ? '<p class="saved">Saved. You can add to it or fix the words whenever you like.</p>' : ''}
         ${recorder}
         <label class="answer-label" for="answer">${a && a.hasAudio ? 'Your words, written out. Fix anything that is wrong.' : canRecord() ? 'Or type your answer' : 'Type your answer'}</label>
         <textarea id="answer" rows="7" placeholder="Take your time. A few sentences is plenty.">${esc(text)}</textarea>
         ${unsaved ? '<p class="muted">Not saved yet. These words are kept on this phone until you save.</p>' : ''}
         <button class="btn primary" data-act="save" ${rec.phase !== 'idle' ? 'disabled' : ''}>${answered ? 'Save changes' : 'Save my answer'}</button>
-        ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><span aria-hidden="true"> · </span><button class="link" data-act="skip">Skip today</button></p>`}
+        ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><button class="link" data-act="skip">Skip today</button></p>`}
       </section>${reminderCard()}`;
   }
 
@@ -596,8 +596,9 @@
     if (!state.stories.length) return `<h1 class="hello">My stories</h1><section class="card"><p>Your answers will collect here, newest first.</p></section>`;
     return `<h1 class="hello">My stories</h1><p class="muted count">${state.stories.length} ${state.stories.length === 1 ? 'answer' : 'answers'} so far</p>` +
       state.stories.map((s) => `
-        <article class="card story">
-          <p class="track">${esc(niceDayYear(s.day))} · ${esc(s.trackName)}</p>
+        <article class="card indexed story">
+          <p class="track">${esc(s.trackName)}</p>
+          <p class="when">${esc(niceDayYear(s.day))}</p>
           <h2 class="question small">${esc(s.question)}</h2>
           ${s.hasAudio ? `<audio controls preload="none" src="${esc(s.audioUrl)}"></audio>` : ''}
           ${s.earlier && s.earlier.length ? `<details class="earlier"><summary>${s.earlier.length === 1 ? '1 earlier recording' : s.earlier.length + ' earlier recordings'}</summary>
@@ -638,8 +639,8 @@
           <p class="muted">Each person has a private link. Send it to them once; it signs them in on their phone.</p>
           <ul class="people">${state.people.map((p) => `
             <li>
-              <div><strong>${esc(p.name)}</strong>${p.you ? ' (you)' : ''}${p.isAdmin ? ' · organizer' : ''}
-                <span class="muted">${p.answers} ${p.answers === 1 ? 'answer' : 'answers'} · ${p.lastSeen ? 'has signed in' : 'has not opened their link yet'}${p.reminders ? ' · reminders on' : ''}</span></div>
+              <div><strong>${esc(p.name)}</strong>${p.you ? ' (you)' : ''}${p.isAdmin ? ', organizer' : ''}
+                <span class="muted">${p.answers} ${p.answers === 1 ? 'answer' : 'answers'}, ${p.lastSeen ? 'has signed in' : 'has not opened their link yet'}${p.reminders ? ', reminders on' : ''}</span></div>
               <div class="row">
                 <button class="btn small" data-act="share" data-id="${p.id}">Send link</button>
                 <button class="link" data-act="relink" data-id="${p.id}">New link</button>
@@ -744,12 +745,12 @@
     const byPerson = new Map();
     for (const a of data.answers) { if (!byPerson.has(a.person)) byPerson.set(a.person, []); byPerson.get(a.person).push(a); }
     const body = [...byPerson].map(([person, answers]) => `<section><h2>${esc(person)}</h2>${answers.map((a) => `
-      <article><p class="meta">${esc(niceDayYear(a.day))} · ${esc(a.track)}</p><h3>${esc(a.question)}</h3>
+      <article><p class="meta">${esc(a.track)}, ${esc(niceDayYear(a.day))}</p><h3>${esc(a.question)}</h3>
       ${a.recordings.map((r) => `<audio controls preload="none" src="${esc(r.file)}"></audio>`).join('')}
       ${a.words ? `<p>${esc(a.words).replace(/\n/g, '<br>')}</p>` : ''}</article>`).join('')}</section>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(data.family)} · Yesterlore</title>
-<style>body{font:19px/1.6 Georgia,serif;max-width:720px;margin:40px auto;padding:0 20px;color:#211c16;background:#f6f0e4}h1{color:#8a2b1f}h2{margin-top:56px;border-bottom:1px solid #dccfb8}h3{margin:6px 0}article{margin:32px 0}.meta{color:#6a5f52;font:14px sans-serif;text-transform:uppercase;letter-spacing:.08em;margin:0}audio{width:100%;margin:8px 0}</style></head>
+<style>body{font:19px/1.6 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#14213d;background:#fff}h1{font-family:Rockwell,Georgia,serif;display:inline-block;border-bottom:4px solid #c8102e;padding-bottom:4px}h2{font-family:Rockwell,Georgia,serif;margin-top:56px}h3{font:600 23px/1.25 Rockwell,Georgia,serif;margin:4px 0 10px;padding-bottom:8px;border-bottom:2px solid #c8102e}article{margin:36px 0}.meta{color:#44546a;font-size:16px;margin:0}audio{width:100%;margin:8px 0}</style></head>
 <body><h1>${esc(data.family)}</h1><p class="meta">Saved from Yesterlore on ${esc(new Date(data.exportedAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }))}</p>${body}</body></html>`;
   }
 
