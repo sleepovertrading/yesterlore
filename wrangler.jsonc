@@ -1,15 +1,26 @@
 {
   // Yesterlore: one Cloudflare Worker serves the site (public/) and the API, with a D1 database,
-  // an R2 bucket for voice recordings, Workers AI for writing recordings out, and an hourly reminder job.
-  // Everything here fits the Workers Free plan.
+  // an R2 bucket for voice recordings and daily database copies, Workers AI for writing recordings out,
+  // and an hourly job for reminders. Everything here fits the Workers Free plan.
   "name": "yesterlore",
   "main": "src/worker.js",
   "compatibility_date": "2025-09-01",
+  // Keep secrets and variables added in the Cloudflare dashboard (SETUP_CODE) when a new version deploys.
+  "keep_vars": true,
+  "workers_dev": true,
+  "preview_urls": true,
+  "observability": { "enabled": true },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
     "run_worker_first": ["/", "/k/*", "/api/*", "/audio/*", "/manifest.webmanifest"]
   },
+  // THE PERMANENT ADDRESS. Home-screen installs, sign-ins and reminders all belong to the address a person
+  // first opened, so relatives must only ever be given this one. Uncomment once the domain is active in Cloudflare.
+  // "routes": [
+  //   { "pattern": "yesterlore.com", "custom_domain": true },
+  //   { "pattern": "www.yesterlore.com", "custom_domain": true }
+  // ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -21,4 +32,8 @@
   "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "yesterlore-audio" }],
   "ai": { "binding": "AI" },
   "triggers": { "crons": ["0 * * * *"] }
+  // PREVIEWS: builds of any branch other than main. They get their own test database and bucket and never
+  // see the family's real words or recordings. The block is added with the test database's id when that
+  // database is created (see CLAUDE.md, "Before the first upload").
+  // Secrets, set in the dashboard and never in this file: SETUP_CODE (production and Previews).
 }

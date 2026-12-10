@@ -1,11 +1,20 @@
 // Yesterlore: one Cloudflare Worker serves the site (public/) and the API.
-// Stage 1: personal-link sign-in, one question a day, typed or spoken answers, audio kept, phone reminders.
+// Stage 1: personal-link sign-in, one question a day, typed or spoken answers, phone reminders.
+//
+// Two rules shape this file:
+//   STORAGE     Nothing a person says or writes is thrown away. Every recording is kept (recordings),
+//               every version of the written words is kept (answer_revisions), and the database is
+//               copied into the bucket once a day (backups/).
+//   CONTINUITY  The family can always get back in (personal links, an organizer recovery code, more
+//               than one organizer) and can always take everything out (/api/export).
 
 const COOKIE = 'yl';
 const COOKIE_DAYS = 400;
 const MAX_AUDIO_BYTES = 30 * 1024 * 1024;
 const MAX_TRANSCRIBE_CHARS = 14 * 1024 * 1024; // base64 text sent for transcription
 const WHISPER = '@cf/openai/whisper-large-v3-turbo';
+const BACKUP_HOUR_UTC = 8;
+const CODE_TRIES_PER_HOUR = 8;
 
 const TRACKS = {
   childhood: 'Childhood and home',
@@ -14,6 +23,8 @@ const TRACKS = {
   love: 'Love and friendship',
   places: 'Places lived',
 };
+
+const AUDIO_EXT = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' };
 
 // Push services the browser may hand us. Anything else is refused so the Worker never calls an arbitrary URL.
 const PUSH_HOSTS = [
@@ -34,9 +45,14 @@ export default {
     }
   },
 
-  // Hourly: send each person their reminder once their chosen local hour has arrived.
+  // Hourly: reminders for anyone whose chosen local hour has arrived, and once a day a copy of the database.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(sendDueReminders(env));
+    ctx.waitUntil((async () => {
+      try { await sendDueReminders(env); } catch (err) { console.error('reminders failed', err && err.message); }
+      try {
+        if (new Date(event.scheduledTime).getUTCHours() === BACKUP_HOUR_UTC) await writeBackup(env);
+      } catch (err) { console.error('backup failed', err && err.message); }
+    })());
   },
 };
 
@@ -75,7 +91,7 @@ async function route(request, env, ctx) {
 
   if (path.startsWith('/audio/') && (method === 'GET' || method === 'HEAD')) {
     const me = await requirePerson(request, env);
-    return serveAudio(request, env, me, Number(path.slice(7)));
+    return serveAudio(request, env, me, path.slice(7));
   }
 
   if (path.startsWith('/api/')) return api(request, env, ctx, url, path, method);
@@ -117,13 +133,42 @@ async function requirePerson(request, env) {
 }
 
 function requireAdmin(me) {
-  if (!me.is_admin) throw new HttpError(403, 'Only the family organizer can do that.');
+  if (!me.is_admin) throw new HttpError(403, 'Only a family organizer can do that.');
 }
 
 function newToken() {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
   return b64url(bytes);
+}
+
+// The setup code is a secret set in the Cloudflare dashboard (SETUP_CODE). It opens first-time setup and
+// lets an organizer back in if they lose their link. With no code set, both stay shut: fail closed.
+async function requireSetupCode(env, given) {
+  if (!env.SETUP_CODE) throw new HttpError(503, 'Setup is locked until a setup code is added in Cloudflare.');
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'code_fails'").first();
+  let fails = { n: 0, since: Date.now() };
+  try { if (row) fails = JSON.parse(row.value); } catch {}
+  if (Date.now() - fails.since > 3600e3) fails = { n: 0, since: Date.now() };
+  if (fails.n >= CODE_TRIES_PER_HOUR) throw new HttpError(429, 'Too many wrong codes. Please wait an hour and try again.');
+  if (await sameText(env.SETUP_CODE, String(given || ''))) {
+    if (row) await env.DB.prepare("DELETE FROM settings WHERE key = 'code_fails'").run();
+    return;
+  }
+  fails.n++;
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('code_fails', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(fails)).run();
+  throw new HttpError(403, 'That setup code is not right.');
+}
+
+// Compares digests, so the time taken says nothing about how much of the code was right.
+async function sameText(a, b) {
+  const enc = new TextEncoder();
+  const [x, y] = await Promise.all([crypto.subtle.digest('SHA-256', enc.encode(a)), crypto.subtle.digest('SHA-256', enc.encode(b))]);
+  const p = new Uint8Array(x), q = new Uint8Array(y);
+  let diff = 0;
+  for (let i = 0; i < p.length; i++) diff |= p[i] ^ q[i];
+  return diff === 0;
 }
 
 /* ---------- pages ---------- */
@@ -171,13 +216,16 @@ async function manifest(env, url) {
 /* ---------- API ---------- */
 
 async function api(request, env, ctx, url, path, method) {
-  // First run: whoever opens the site while it has no people becomes the organizer.
+  /* first run and organizer recovery: both need the setup code */
+
   if (path === '/api/setup' && method === 'GET') {
-    return json({ needed: (await peopleCount(env)) === 0 });
+    return json({ needed: (await peopleCount(env)) === 0, locked: !env.SETUP_CODE });
   }
+
   if (path === '/api/setup' && method === 'POST') {
     if ((await peopleCount(env)) > 0) throw new HttpError(409, 'This Yesterlore is already set up.');
     const b = await body(request);
+    await requireSetupCode(env, b.code);
     const family = clean(b.family, 80);
     const name = clean(b.name, 60);
     if (!family || !name) throw new HttpError(400, 'Please give a family name and your name.');
@@ -187,6 +235,15 @@ async function api(request, env, ctx, url, path, method) {
       .bind(fam.id, name, token, validTz(b.tz) || 'America/New_York').run();
     await rememberOrigin(env, url.origin);
     return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token) });
+  }
+
+  // An organizer who has lost their link signs back in with the setup code.
+  if (path === '/api/recover' && method === 'POST') {
+    const b = await body(request);
+    await requireSetupCode(env, b.code);
+    const admin = await env.DB.prepare('SELECT token FROM people WHERE is_admin = 1 AND removed_at IS NULL ORDER BY id LIMIT 1').first();
+    if (!admin) throw new HttpError(404, 'This Yesterlore has not been set up yet.');
+    return json({ ok: true }, 200, { 'set-cookie': sessionCookie(admin.token) });
   }
 
   const me = await requirePerson(request, env);
@@ -202,9 +259,10 @@ async function api(request, env, ctx, url, path, method) {
       tz: me.tz,
       notifyHour: me.notify_hour,
       devices: subs.n,
+      link: url.origin + '/k/' + me.token,
       vapidKey: (await vapidKeys(env)).pub,
       tracks: TRACKS,
-    });
+    }, 200, { 'set-cookie': sessionCookie(me.token) }); // each visit renews the sign-in for another 400 days
   }
 
   if (path === '/api/me' && method === 'POST') {
@@ -248,42 +306,51 @@ async function api(request, env, ctx, url, path, method) {
     return json(await todayPayload(env, me));
   }
 
-  /* answering */
+  /* answering. ?prompt=<id> names the question being answered, so a recording that could not be
+     sent yesterday still lands on yesterday's question; without it, today's question is used. */
 
   if (path === '/api/answer' && method === 'PUT') {
-    const prompt = await ensurePrompt(env, me);
-    if (!prompt) throw new HttpError(409, 'There is no question to answer today.');
+    const prompt = await promptFor(env, me, url);
     const b = await body(request);
     const text = clean(b.body, 60000, true);
     await upsertAnswer(env, me, prompt, { body: text });
-    return json(await todayPayload(env, me));
+    return json(await promptPayload(env, me, prompt.id));
   }
 
-  // The recording itself, streamed straight into storage.
+  // The recording itself, streamed straight into storage. Every take is kept; none is replaced.
   if (path === '/api/answer/audio' && method === 'PUT') {
-    const prompt = await ensurePrompt(env, me);
-    if (!prompt) throw new HttpError(409, 'There is no question to answer today.');
+    const prompt = await promptFor(env, me, url);
+    const take = takeId(url);
     const type = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const ext = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' }[type];
+    const ext = AUDIO_EXT[type];
     if (!ext) throw new HttpError(415, 'That recording format is not supported.');
     const len = Number(request.headers.get('content-length') || 0);
     if (!len) throw new HttpError(411, 'The recording arrived empty. Please try again.');
     if (len > MAX_AUDIO_BYTES) throw new HttpError(413, 'That recording is too long. Please keep it under about 30 minutes.');
-    const key = `f${me.family_id}/p${me.id}/${prompt.day}-${prompt.id}-${newToken().slice(0, 8)}.${ext}`;
-    await env.AUDIO.put(key, request.body, { httpMetadata: { contentType: type } });
-    const old = await answerFor(env, prompt.id);
-    await upsertAnswer(env, me, prompt, { audio_key: key, audio_type: type, audio_bytes: len });
-    if (old && old.audio_key && old.audio_key !== key) ctx.waitUntil(env.AUDIO.delete(old.audio_key));
-    return json(await todayPayload(env, me));
+
+    // A phone that never heard our "saved" will send the same take again. It is stored once.
+    const already = await env.DB.prepare('SELECT id FROM recordings WHERE take = ? AND person_id = ?').bind(take, me.id).first();
+    if (!already) {
+      const key = `f${me.family_id}/p${me.id}/${prompt.day}-${prompt.id}-${take}.${ext}`;
+      await env.AUDIO.put(key, request.body, { httpMetadata: { contentType: type } });
+      await upsertAnswer(env, me, prompt, { audio_key: key, audio_type: type, audio_bytes: len });
+      const answer = await answerFor(env, prompt.id);
+      await env.DB.prepare(
+        'INSERT OR IGNORE INTO recordings (answer_id, person_id, family_id, take, audio_key, audio_type, audio_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).bind(answer.id, me.id, me.family_id, take, key, type, len).run();
+    }
+    return json(await promptPayload(env, me, prompt.id));
   }
 
   // The browser sends the same recording as base64 text; passing a string through keeps the Worker's CPU use tiny.
   if (path === '/api/answer/transcribe' && method === 'POST') {
-    const prompt = await ensurePrompt(env, me);
-    if (!prompt) throw new HttpError(409, 'There is no question to answer today.');
+    const prompt = await promptFor(env, me, url);
+    const take = takeId(url);
+    const rec = await env.DB.prepare('SELECT * FROM recordings WHERE take = ? AND person_id = ?').bind(take, me.id).first();
+    if (!rec) throw new HttpError(404, 'That recording has not been saved yet.');
     const b64 = await request.text();
-    if (!b64 || b64.length > MAX_TRANSCRIBE_CHARS) throw new HttpError(413, 'That recording is too long to write out automatically. The audio is still saved.');
-    if (!env.AI) throw new HttpError(503, 'Writing out recordings is not switched on yet. The audio is still saved.');
+    if (!b64 || b64.length > MAX_TRANSCRIBE_CHARS) throw new HttpError(413, 'That recording is too long to write out automatically. The audio is saved.');
+    if (!env.AI) throw new HttpError(503, 'Writing out recordings is not switched on yet. The audio is saved.');
     let text = '';
     try {
       const out = await env.AI.run(WHISPER, { audio: b64 });
@@ -292,35 +359,47 @@ async function api(request, env, ctx, url, path, method) {
       console.error('transcribe failed', err && err.message);
       throw new HttpError(502, 'We could not write out that recording. The audio is saved, and you can type the words yourself.');
     }
-    // Never throw words away: an untouched earlier transcript is replaced by the new one,
-    // but anything the person typed or corrected is kept, with the new words added after it.
+    await env.DB.prepare('UPDATE recordings SET transcript = ? WHERE id = ?').bind(text, rec.id).run();
     const existing = await answerFor(env, prompt.id);
-    const had = existing ? existing.body : '';
-    const untouched = !had || had === (existing.transcript || '');
-    const nextBody = untouched ? text : text ? had + '\n\n' + text : had;
-    await upsertAnswer(env, me, prompt, { transcript: text, body: nextBody });
-    return json({ text, ...(await todayPayload(env, me)) });
+    // Only the newest recording changes the written words. An untouched earlier transcript is replaced by
+    // the new one; anything the person typed or corrected is kept, with the new words added after it.
+    if (existing && existing.audio_key === rec.audio_key) {
+      const had = existing.body;
+      const untouched = !had || had === (existing.transcript || '');
+      const nextBody = untouched ? text : text ? had + '\n\n' + text : had;
+      await upsertAnswer(env, me, prompt, { transcript: text, body: nextBody });
+    }
+    return json({ text, ...(await promptPayload(env, me, prompt.id)) });
   }
 
   /* past answers */
 
   if (path === '/api/answers' && method === 'GET') {
     const rows = await env.DB.prepare(
-      `SELECT a.id, a.day, a.body, a.audio_key IS NOT NULL AS has_audio, a.updated_at, q.text AS question, q.track
+      `SELECT a.id, a.day, a.body, a.audio_key, a.updated_at, q.text AS question, q.track
        FROM answers a JOIN questions q ON q.id = a.question_id
-       WHERE a.person_id = ? ORDER BY a.day DESC, a.id DESC LIMIT 500`
+       WHERE a.person_id = ? ORDER BY a.day DESC, a.id DESC LIMIT 1000`
     ).bind(me.id).all();
-    return json({ answers: rows.results.map(shapeAnswer) });
+    const recs = await env.DB.prepare(
+      'SELECT id, answer_id, audio_key, created_at FROM recordings WHERE person_id = ? ORDER BY id DESC'
+    ).bind(me.id).all();
+    return json({ answers: rows.results.map((a) => shapeAnswer(a, recs.results)) });
   }
 
   let m = path.match(/^\/api\/answers\/(\d+)$/);
   if (m && method === 'PATCH') {
     const b = await body(request);
     const text = clean(b.body, 60000, true);
-    const res = await env.DB.prepare("UPDATE answers SET body = ?, updated_at = datetime('now') WHERE id = ? AND person_id = ?")
-      .bind(text, Number(m[1]), me.id).run();
-    if (!res.meta.changes) throw new HttpError(404, 'We could not find that answer.');
+    const answer = await env.DB.prepare('SELECT * FROM answers WHERE id = ? AND person_id = ?').bind(Number(m[1]), me.id).first();
+    if (!answer) throw new HttpError(404, 'We could not find that answer.');
+    await saveBody(env, answer, text);
     return json({ ok: true });
+  }
+
+  /* taking everything out */
+
+  if (path === '/api/export' && method === 'GET') {
+    return json(await exportData(env, me, url.origin));
   }
 
   /* notifications */
@@ -348,7 +427,7 @@ async function api(request, env, ctx, url, path, method) {
     return json(sent);
   }
 
-  /* organizer: people and their links */
+  /* organizers: people and their links */
 
   if (path === '/api/people' && method === 'GET') {
     requireAdmin(me);
@@ -388,6 +467,19 @@ async function api(request, env, ctx, url, path, method) {
     return json({ ok: true, link: url.origin + '/k/' + token }, 200, headers);
   }
 
+  // A second organizer means the family is never locked out because one person is unavailable.
+  m = path.match(/^\/api\/people\/(\d+)\/organizer$/);
+  if (m && method === 'POST') {
+    requireAdmin(me);
+    const b = await body(request);
+    const id = Number(m[1]);
+    if (id === me.id && !b.on) throw new HttpError(400, 'Ask another organizer to change your role, so the family always has one.');
+    const res = await env.DB.prepare('UPDATE people SET is_admin = ? WHERE id = ? AND family_id = ? AND removed_at IS NULL')
+      .bind(b.on ? 1 : 0, id, me.family_id).run();
+    if (!res.meta.changes) throw new HttpError(404, 'We could not find that person.');
+    return json({ ok: true });
+  }
+
   m = path.match(/^\/api\/people\/(\d+)$/);
   if (m && method === 'DELETE') {
     requireAdmin(me);
@@ -420,6 +512,12 @@ function clean(value, max, multiline = false) {
   let s = String(value == null ? '' : value);
   s = multiline ? s.replace(/\r\n/g, '\n') : s.replace(/\s+/g, ' ');
   return s.trim().slice(0, max);
+}
+
+function takeId(url) {
+  const take = url.searchParams.get('take') || '';
+  if (!/^[a-z0-9-]{8,40}$/.test(take)) throw new HttpError(400, 'The recording arrived without its label. Please try again.');
+  return take;
 }
 
 function validTz(tz) {
@@ -459,19 +557,21 @@ async function rememberOrigin(env, origin) {
 
 /* ---------- questions ---------- */
 
-// Next unasked question for this person, favouring the track they have seen least.
+// Next question for this person. A question is used up only once it has been answered, so one that was
+// skipped or missed comes round again after the ones never shown. Among equals, the least-seen track wins.
 async function pickQuestion(env, personId, exceptId = 0) {
   const sql = (usePassed) => `
     SELECT q.id, q.track, q.text FROM questions q
     WHERE q.active = 1 AND q.id != ?2
-      AND q.id NOT IN (SELECT question_id FROM prompts WHERE person_id = ?1)
+      AND q.id NOT IN (SELECT question_id FROM answers WHERE person_id = ?1)
       ${usePassed ? '' : 'AND q.id NOT IN (SELECT question_id FROM passed WHERE person_id = ?1)'}
-    ORDER BY (SELECT COUNT(*) FROM prompts p JOIN questions q2 ON q2.id = p.question_id
+    ORDER BY (SELECT COUNT(*) FROM prompts p WHERE p.person_id = ?1 AND p.question_id = q.id) ASC,
+             (SELECT COUNT(*) FROM prompts p JOIN questions q2 ON q2.id = p.question_id
               WHERE p.person_id = ?1 AND q2.track = q.track) ASC, RANDOM()
     LIMIT 1`;
   const fresh = await env.DB.prepare(sql(false)).bind(personId, exceptId).first();
   if (fresh) return fresh;
-  // Everything new has been asked: bring back the ones they swapped away.
+  // Everything else has been asked: bring back the ones they swapped away.
   return env.DB.prepare(sql(true)).bind(personId, exceptId).first();
 }
 
@@ -486,8 +586,27 @@ async function ensurePrompt(env, me) {
   return find();
 }
 
+// The question an answer belongs to: the one named by ?prompt= (it must be this person's), else today's.
+async function promptFor(env, me, url) {
+  const id = Number(url.searchParams.get('prompt') || 0);
+  const prompt = id
+    ? await env.DB.prepare('SELECT * FROM prompts WHERE id = ? AND person_id = ?').bind(id, me.id).first()
+    : await ensurePrompt(env, me);
+  if (!prompt) throw new HttpError(id ? 404 : 409, id ? 'We could not find that question.' : 'There is no question to answer today.');
+  return prompt;
+}
+
 async function answerFor(env, promptId) {
   return env.DB.prepare('SELECT * FROM answers WHERE prompt_id = ?').bind(promptId).first();
+}
+
+// Changing the written words always files the old version first.
+async function saveBody(env, answer, text) {
+  if (text === answer.body) return;
+  const stmts = [];
+  if (answer.body) stmts.push(env.DB.prepare('INSERT INTO answer_revisions (answer_id, body) VALUES (?, ?)').bind(answer.id, answer.body));
+  stmts.push(env.DB.prepare("UPDATE answers SET body = ?, updated_at = datetime('now') WHERE id = ?").bind(text, answer.id));
+  await env.DB.batch(stmts);
 }
 
 async function upsertAnswer(env, me, prompt, fields) {
@@ -501,49 +620,65 @@ async function upsertAnswer(env, me, prompt, fields) {
       fields.body || '', fields.transcript ?? null, fields.audio_key ?? null, fields.audio_type ?? null, fields.audio_bytes ?? null
     ).run();
   } else {
-    const cols = Object.keys(fields);
+    const { body: text, ...rest } = fields;
+    const cols = Object.keys(rest);
     if (cols.length) {
       await env.DB.prepare(`UPDATE answers SET ${cols.map((c) => c + ' = ?').join(', ')}, updated_at = datetime('now') WHERE id = ?`)
-        .bind(...cols.map((c) => fields[c]), existing.id).run();
+        .bind(...cols.map((c) => rest[c]), existing.id).run();
     }
+    if (text !== undefined) await saveBody(env, existing, text);
   }
   const now = await answerFor(env, prompt.id);
   const answered = !!(now.body || now.audio_key);
   await env.DB.prepare('UPDATE prompts SET status = ? WHERE id = ?').bind(answered ? 'answered' : 'open', prompt.id).run();
 }
 
-function shapeAnswer(a) {
+function shapeAnswer(a, recordings = []) {
+  const takes = recordings.filter((r) => r.answer_id === a.id);
+  const earlier = takes.filter((r) => r.audio_key !== a.audio_key);
   return {
-    id: a.id, day: a.day, body: a.body, hasAudio: !!a.has_audio,
-    audioUrl: a.has_audio ? `/audio/${a.id}?v=${encodeURIComponent(a.updated_at || '')}` : null,
+    id: a.id, day: a.day, body: a.body, hasAudio: !!a.audio_key,
+    audioUrl: a.audio_key ? `/audio/${a.id}?v=${encodeURIComponent(a.audio_key.slice(-24))}` : null,
+    earlier: earlier.map((r) => ({ id: r.id, url: `/audio/r/${r.id}`, at: r.created_at })),
     question: a.question, track: a.track, trackName: TRACKS[a.track] || a.track,
+  };
+}
+
+async function promptPayload(env, me, promptId) {
+  const prompt = await env.DB.prepare('SELECT * FROM prompts WHERE id = ? AND person_id = ?').bind(promptId, me.id).first();
+  if (!prompt) return { prompt: null, answer: null };
+  const q = await env.DB.prepare('SELECT id, track, text FROM questions WHERE id = ?').bind(prompt.question_id).first();
+  const a = await env.DB.prepare('SELECT id, day, body, audio_key, updated_at FROM answers WHERE prompt_id = ?').bind(prompt.id).first();
+  const recs = a ? (await env.DB.prepare('SELECT id, answer_id, audio_key, created_at FROM recordings WHERE answer_id = ? ORDER BY id DESC').bind(a.id).all()).results : [];
+  return {
+    prompt: { id: prompt.id, day: prompt.day, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track },
+    answer: a ? shapeAnswer({ ...a, question: q.text, track: q.track }, recs) : null,
   };
 }
 
 async function todayPayload(env, me) {
   const prompt = await ensurePrompt(env, me);
   if (!prompt) return { prompt: null, answer: null };
-  const q = await env.DB.prepare('SELECT id, track, text FROM questions WHERE id = ?').bind(prompt.question_id).first();
-  const a = await env.DB.prepare(
-    'SELECT id, day, body, audio_key IS NOT NULL AS has_audio, updated_at FROM answers WHERE prompt_id = ?'
-  ).bind(prompt.id).first();
-  return {
-    prompt: { id: prompt.id, day: prompt.day, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track },
-    answer: a ? shapeAnswer({ ...a, question: q.text, track: q.track }) : null,
-  };
+  return promptPayload(env, me, prompt.id);
 }
 
 /* ---------- audio playback ---------- */
 
+// /audio/<answer id> is the newest recording of an answer; /audio/r/<recording id> is one particular take.
 // Anyone in the same family may listen. Range requests are honoured because iPhones require them to play audio.
-async function serveAudio(request, env, me, answerId) {
-  const a = await env.DB.prepare('SELECT audio_key, audio_type, family_id FROM answers WHERE id = ?').bind(answerId).first();
-  if (!a || !a.audio_key || a.family_id !== me.family_id) throw new HttpError(404, 'Recording not found.');
+async function serveAudio(request, env, me, rest) {
+  let row;
+  if (rest.startsWith('r/')) {
+    row = await env.DB.prepare('SELECT audio_key, audio_type, family_id FROM recordings WHERE id = ?').bind(Number(rest.slice(2))).first();
+  } else {
+    row = await env.DB.prepare('SELECT audio_key, audio_type, family_id FROM answers WHERE id = ?').bind(Number(rest)).first();
+  }
+  if (!row || !row.audio_key || row.family_id !== me.family_id) throw new HttpError(404, 'Recording not found.');
   const range = parseRange(request.headers.get('range'));
-  const obj = await env.AUDIO.get(a.audio_key, range ? { range } : undefined);
+  const obj = await env.AUDIO.get(row.audio_key, range ? { range } : undefined);
   if (!obj) throw new HttpError(404, 'Recording not found.');
   const headers = new Headers({
-    'content-type': a.audio_type || 'application/octet-stream',
+    'content-type': row.audio_type || 'application/octet-stream',
     'accept-ranges': 'bytes',
     'cache-control': 'private, max-age=3600',
   });
@@ -568,6 +703,72 @@ function parseRange(header) {
   const end = Number(m[2]);
   if (end < offset) return null;
   return { offset, length: end - offset + 1 };
+}
+
+/* ---------- taking everything out, and the daily copy ---------- */
+
+// Everything a person may see, in one plain file: an organizer gets the whole family, anyone else their own.
+// Each recording carries the address to fetch it from, so the app can pack text and audio into one download.
+async function exportData(env, me, origin) {
+  const whole = !!me.is_admin;
+  const where = whole ? 'a.family_id = ?' : 'a.person_id = ?';
+  const arg = whole ? me.family_id : me.id;
+  const answers = await env.DB.prepare(
+    `SELECT a.id, a.day, a.body, a.transcript, a.created_at, a.updated_at, p.id AS person_id, p.name AS person,
+            q.text AS question, q.track
+     FROM answers a JOIN people p ON p.id = a.person_id JOIN questions q ON q.id = a.question_id
+     WHERE ${where} ORDER BY p.name, a.day, a.id`
+  ).bind(arg).all();
+  const recs = await env.DB.prepare(
+    `SELECT r.id, r.answer_id, r.audio_key, r.audio_type, r.audio_bytes, r.transcript, r.created_at
+     FROM recordings r JOIN answers a ON a.id = r.answer_id WHERE ${where} ORDER BY r.id`
+  ).bind(arg).all();
+  const revs = await env.DB.prepare(
+    `SELECT v.answer_id, v.body, v.created_at FROM answer_revisions v JOIN answers a ON a.id = v.answer_id
+     WHERE ${where} ORDER BY v.id`
+  ).bind(arg).all();
+  return {
+    app: 'Yesterlore',
+    format: 1,
+    exportedAt: new Date().toISOString(),
+    family: me.family_name,
+    scope: whole ? 'family' : 'mine',
+    answers: answers.results.map((a) => ({
+      id: a.id, person: a.person, day: a.day, track: TRACKS[a.track] || a.track, question: a.question,
+      words: a.body, machineTranscript: a.transcript, createdAt: a.created_at, updatedAt: a.updated_at,
+      earlierVersions: revs.results.filter((v) => v.answer_id === a.id).map((v) => ({ words: v.body, replacedAt: v.created_at })),
+      recordings: recs.results.filter((r) => r.answer_id === a.id).map((r) => ({
+        id: r.id, type: r.audio_type, bytes: r.audio_bytes, recordedAt: r.created_at, machineTranscript: r.transcript,
+        file: `audio/${fileSafe(a.person)}/${a.day}-answer${a.id}-take${r.id}.${AUDIO_EXT[r.audio_type] || 'bin'}`,
+        url: `${origin}/audio/r/${r.id}`,
+      })),
+    })),
+  };
+}
+
+function fileSafe(name) {
+  return String(name).normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'person';
+}
+
+// Once a day the whole database is written into the bucket as one dated file, so the words exist in a second
+// place beside the recordings. Sign-in links and signing keys are left out: they can be reissued, and a
+// backup should not be able to sign anyone in.
+async function writeBackup(env) {
+  const day = new Date().toISOString().slice(0, 10);
+  const tables = {
+    families: 'SELECT * FROM families',
+    people: 'SELECT id, family_id, name, is_admin, tz, notify_hour, last_seen, removed_at, created_at FROM people',
+    questions: 'SELECT * FROM questions',
+    prompts: 'SELECT * FROM prompts',
+    passed: 'SELECT * FROM passed',
+    answers: 'SELECT * FROM answers',
+    recordings: 'SELECT * FROM recordings',
+    answer_revisions: 'SELECT * FROM answer_revisions',
+  };
+  const out = { app: 'Yesterlore', kind: 'database-backup', format: 1, writtenAt: new Date().toISOString(), tables: {} };
+  for (const [name, sql] of Object.entries(tables)) out.tables[name] = (await env.DB.prepare(sql).all()).results;
+  await env.AUDIO.put(`backups/yesterlore-${day}.json`, JSON.stringify(out), { httpMetadata: { contentType: 'application/json' } });
+  return day;
 }
 
 /* ---------- phone notifications (Web Push, no outside service) ---------- */

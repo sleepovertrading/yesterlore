@@ -1,4 +1,9 @@
 // Yesterlore front end. Plain JavaScript, no build step.
+//
+// Two rules shape this file, matching the server:
+//   STORAGE     A recording is written to this phone before it is sent, and stays there until the server has it.
+//               Typed words are kept on this phone as they are typed, until they are saved.
+//   CONTINUITY  Everything can be downloaded as one backup file, and an organizer can always get back in.
 (() => {
   const app = document.getElementById('app');
   const MAX_RECORD_SECONDS = 15 * 60;
@@ -14,6 +19,8 @@
     rec: { phase: 'idle', seconds: 0, error: '' }, // idle | recording | saving | writing
     draft: null,       // unsaved text in the answer box
     editing: null,     // id of the story being edited
+    waiting: 0,        // recordings on this phone that the server does not have yet
+    backup: null,      // { done, total } while a backup is being gathered
   };
 
   /* ---------- small helpers ---------- */
@@ -24,20 +31,22 @@
     const init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} };
     if (opts.json !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(opts.json); }
     if (opts.raw !== undefined) { init.body = opts.raw; if (opts.type) init.headers['content-type'] = opts.type; }
-    const res = await fetch(path, init);
+    let res;
+    try { res = await fetch(path, init); }
+    catch (e) { const err = new Error('No connection right now.'); err.offline = true; throw err; }
     let data = {};
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) { const err = new Error(data.error || 'Something went wrong. Please try again.'); err.status = res.status; throw err; }
     return data;
   }
 
-  const niceDay = (day) => new Date(day + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   const niceDayYear = (day) => new Date(day + 'T12:00:00').toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
   const clock = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
   const hourLabel = (h) => new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: 'numeric' });
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const tzNow = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { return ''; } };
 
   function greeting() {
     const h = new Date().getHours();
@@ -52,6 +61,127 @@
     flash.t = setTimeout(() => { state.notice = ''; const el = app.querySelector('.notice'); if (el) el.remove(); }, 5000);
   }
 
+  /* ---------- kept on this phone: typed words ---------- */
+
+  const drafts = {
+    key: (promptId) => 'yl-draft-' + promptId,
+    get(promptId) { try { return localStorage.getItem(this.key(promptId)); } catch (e) { return null; } },
+    set(promptId, text) { try { localStorage.setItem(this.key(promptId), text); } catch (e) {} },
+    clear(promptId) { try { localStorage.removeItem(this.key(promptId)); } catch (e) {} },
+  };
+
+  /* ---------- kept on this phone: recordings not yet on the server ---------- */
+
+  const outbox = {
+    mem: new Map(), // used when the browser will not give us a database (some private modes)
+    dbp: null,
+    open() {
+      if (this.dbp) return this.dbp;
+      this.dbp = new Promise((resolve) => {
+        try {
+          const req = indexedDB.open('yesterlore', 1);
+          req.onupgradeneeded = () => req.result.createObjectStore('outbox', { keyPath: 'take' });
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+          req.onblocked = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+      return this.dbp;
+    },
+    async run(mode, fn) {
+      const db = await this.open();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction('outbox', mode);
+          const req = fn(tx.objectStore('outbox'));
+          tx.oncomplete = () => resolve(req ? req.result : true);
+          tx.onerror = tx.onabort = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+    },
+    async put(item) { this.mem.set(item.take, item); await this.run('readwrite', (s) => s.put(item)); },
+    async del(take) { this.mem.delete(take); await this.run('readwrite', (s) => s.delete(take)); },
+    async all() {
+      const stored = (await this.run('readonly', (s) => s.getAll())) || [];
+      const byTake = new Map(stored.map((i) => [i.take, i]));
+      for (const [take, item] of this.mem) if (!byTake.has(take)) byTake.set(take, item);
+      return [...byTake.values()].sort((a, b) => a.at - b.at);
+    },
+  };
+
+  const newTake = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12)).toLowerCase();
+  const busyTakes = new Set();
+
+  async function countWaiting() {
+    state.waiting = (await outbox.all()).filter((i) => !i.uploaded).length;
+  }
+
+  // Sends one recording: the audio first, then the request to write it out. Safe to call again for the
+  // same take; the server stores each take once.
+  async function sendTake(item, onPhase) {
+    const q = `?prompt=${item.promptId}&take=${item.take}`;
+    let payload = null;
+    if (!item.uploaded) {
+      if (onPhase) onPhase('saving');
+      payload = await api('/api/answer/audio' + q, { method: 'PUT', raw: item.blob, type: item.type });
+      item.uploaded = true;
+      await outbox.put(item);
+    }
+    if (onPhase) onPhase('writing');
+    try {
+      payload = await api('/api/answer/transcribe' + q, { method: 'POST', raw: await toBase64(item.blob), type: 'text/plain' });
+      await outbox.del(item.take);
+    } catch (err) {
+      // The audio is safe on the server. Try the writing-out once more next time, then let it go.
+      item.tries = (item.tries || 0) + 1;
+      if (item.tries >= 2 || (err.status && err.status !== 502 && err.status !== 503 && err.status !== 429)) await outbox.del(item.take);
+      else await outbox.put(item);
+      err.audioSaved = true;
+      err.payload = payload;
+      throw err;
+    }
+    return payload;
+  }
+
+  let flushing = false;
+  async function flushOutbox(announce) {
+    if (flushing || !state.me) return;
+    flushing = true;
+    let sent = 0;
+    try {
+      for (const item of await outbox.all()) {
+        if (busyTakes.has(item.take)) continue;
+        const wasWaiting = !item.uploaded;
+        try { await sendTake(item); if (wasWaiting) sent++; }
+        catch (err) { if (err.audioSaved && wasWaiting) sent++; if (err.offline) break; }
+      }
+    } finally { flushing = false; }
+    const before = state.waiting;
+    await countWaiting();
+    if (sent) { await loadToday(); state.stories = null; }
+    if (sent && announce !== false) flash(sent === 1 ? 'Your waiting recording is saved.' : `${sent} waiting recordings are saved.`);
+    else if (state.waiting !== before && state.tab === 'today') render();
+  }
+
+  // Words typed on an earlier day and never saved are still on this phone. Save them to the question they
+  // were written for; the server files whatever was there before, so nothing is overwritten.
+  async function flushDrafts() {
+    const todayId = state.today && state.today.prompt ? state.today.prompt.id : 0;
+    let keys = [];
+    try { keys = Object.keys(localStorage).filter((k) => k.startsWith('yl-draft-')); } catch (e) { return; }
+    let saved = 0;
+    for (const k of keys) {
+      const id = Number(k.slice(9));
+      if (!id || id === todayId) continue;
+      const text = (drafts.get(id) || '').trim();
+      if (!text) { drafts.clear(id); continue; }
+      try { await api('/api/answer?prompt=' + id, { method: 'PUT', json: { body: text } }); drafts.clear(id); saved++; }
+      catch (err) { if (err.status === 404) drafts.clear(id); else if (err.offline) break; }
+    }
+    if (saved) { state.stories = null; flash('Words you typed on an earlier day were saved to My stories.'); }
+  }
+
   /* ---------- start ---------- */
 
   async function start() {
@@ -60,18 +190,28 @@
       state.me = await api('/api/me');
     } catch (err) {
       if (err.status === 401) return renderSignedOut();
-      app.innerHTML = `<main class="page"><p class="loading">${esc(err.message)}</p></main>`;
+      app.innerHTML = `<main class="page"><p class="loading">${esc(err.message)} <button class="link" onclick="location.reload()">Try again</button></p></main>`;
       return;
     }
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const tz = tzNow();
     if (tz && tz !== state.me.tz) { api('/api/me', { method: 'POST', json: { tz } }).catch(() => {}); state.me.tz = tz; }
-    await Promise.all([loadToday(), checkPush()]);
+    // Ask the browser not to clear this site's storage under pressure, so waiting recordings stay put.
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+    await Promise.all([loadToday(), checkPush(), countWaiting()]);
     render();
+    flushOutbox();
+    flushDrafts();
   }
 
   async function loadToday() {
     try { state.today = await api('/api/today'); } catch (err) { state.today = { prompt: null, answer: null, error: err.message }; }
     state.draft = null;
+    const p = state.today.prompt;
+    if (p) {
+      const kept = drafts.get(p.id);
+      const saved = (state.today.answer && state.today.answer.body) || '';
+      if (kept != null && kept.trim() && kept.trim() !== saved.trim()) state.draft = kept; // words typed earlier and never saved
+    }
   }
 
   async function checkPush() {
@@ -88,50 +228,59 @@
   /* ---------- signed out ---------- */
 
   async function renderSignedOut() {
-    let needed = false;
-    try { needed = (await api('/api/setup')).needed; } catch (e) {}
+    let setup = { needed: false, locked: false };
+    try { setup = await api('/api/setup'); } catch (e) {}
     const bad = new URLSearchParams(location.search).get('link') === 'bad';
-    if (needed) {
-      app.innerHTML = `
-        <main class="page narrow">
-          <h1 class="brand">Yesterlore</h1>
-          <p class="lede">One question a day. Your family story, in your own words.</p>
-          <form id="setup" class="card">
-            <h2>Set up your family</h2>
-            <label>Family name<input name="family" required maxlength="80" placeholder="The Sanchez family" autocomplete="off"></label>
-            <label>Your first name<input name="name" required maxlength="60" autocomplete="given-name"></label>
-            <button class="btn primary" type="submit">Start</button>
-            <p class="error" id="setup-error" role="alert"></p>
-          </form>
-        </main>`;
+    const head = `<h1 class="brand">Yesterlore</h1><p class="lede">One question a day. Your family story, in your own words.</p>`;
+    if (setup.needed) {
+      app.innerHTML = `<main class="page narrow">${head}
+        <form id="setup" class="card">
+          <h2>Set up your family</h2>
+          ${setup.locked ? '<p class="error">Setup is locked. Add a setup code in Cloudflare first, then come back.</p>' : ''}
+          <label>Setup code<input name="code" required autocomplete="off" autocapitalize="off" ${setup.locked ? 'disabled' : ''}></label>
+          <label>Family name<input name="family" required maxlength="80" placeholder="The Sanchez family" autocomplete="off"></label>
+          <label>Your first name<input name="name" required maxlength="60" autocomplete="given-name"></label>
+          <button class="btn primary" type="submit" ${setup.locked ? 'disabled' : ''}>Start</button>
+          <p class="error" id="setup-error" role="alert"></p>
+        </form></main>`;
       document.getElementById('setup').addEventListener('submit', async (e) => {
         e.preventDefault();
         const f = new FormData(e.target);
         try {
-          await api('/api/setup', { method: 'POST', json: { family: f.get('family'), name: f.get('name'), tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
-          location.reload();
+          await api('/api/setup', { method: 'POST', json: { code: f.get('code'), family: f.get('family'), name: f.get('name'), tz: tzNow() } });
+          location.href = '/';
         } catch (err) { document.getElementById('setup-error').textContent = err.message; }
       });
       return;
     }
-    app.innerHTML = `
-      <main class="page narrow">
-        <h1 class="brand">Yesterlore</h1>
-        <p class="lede">One question a day. Your family story, in your own words.</p>
-        <form id="paste" class="card">
-          <h2>${bad ? 'That link did not work' : 'Open your personal link'}</h2>
-          <p>${bad ? 'It may have been replaced. Ask your family organizer for a new one, or paste it here.' : 'Your family organizer sent you a private link. Tap it, or paste it here.'}</p>
-          <label>Your link<input name="link" required inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://…/k/…"></label>
-          <button class="btn primary" type="submit">Sign in</button>
-          <p class="error" id="paste-error" role="alert"></p>
-        </form>
-      </main>`;
+    app.innerHTML = `<main class="page narrow">${head}
+      <form id="paste" class="card">
+        <h2>${bad ? 'That link did not work' : 'Open your personal link'}</h2>
+        <p>${bad ? 'It may have been replaced. Ask your family organizer for a new one, or paste it here.' : 'Your family organizer sent you a private link. Tap it, or paste it here.'}</p>
+        <label>Your link<input name="link" required inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://…/k/…"></label>
+        <button class="btn primary" type="submit">Sign in</button>
+        <p class="error" id="paste-error" role="alert"></p>
+      </form>
+      <details class="card quiet"><summary>I am the organizer and lost my link</summary>
+        <form id="recover">
+          <p>Enter the setup code you saved in Cloudflare.</p>
+          <label>Setup code<input name="code" required autocomplete="off" autocapitalize="off"></label>
+          <button class="btn" type="submit">Sign me back in</button>
+          <p class="error" id="recover-error" role="alert"></p>
+        </form></details></main>`;
     document.getElementById('paste').addEventListener('submit', (e) => {
       e.preventDefault();
       const raw = String(new FormData(e.target).get('link') || '').trim();
       const m = raw.match(/\/k\/([A-Za-z0-9_-]{20,})/) || raw.match(/^([A-Za-z0-9_-]{20,})$/);
       if (!m) { document.getElementById('paste-error').textContent = 'That does not look like a Yesterlore link.'; return; }
       location.href = '/k/' + m[1];
+    });
+    document.getElementById('recover').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/recover', { method: 'POST', json: { code: new FormData(e.target).get('code') } });
+        location.href = '/';
+      } catch (err) { document.getElementById('recover-error').textContent = err.message; }
     });
   }
 
@@ -155,7 +304,7 @@
 
   const tabButton = (id, label) => `<button data-tab="${id}" class="tab${state.tab === id ? ' on' : ''}" ${state.tab === id ? 'aria-current="page"' : ''}>${label}</button>`;
 
-  // Re-rendering replaces the page, so carry the text box contents and cursor across.
+  // Re-rendering replaces the page, so carry the cursor across.
   function captureFocus() {
     const el = document.activeElement;
     if (!el || !el.id || !app.contains(el)) return null;
@@ -171,10 +320,17 @@
 
   /* ---------- Today ---------- */
 
+  function waitingCard() {
+    if (!state.waiting) return '';
+    return `<section class="card quiet"><h3>${state.waiting === 1 ? 'A recording is waiting to be saved' : state.waiting + ' recordings are waiting to be saved'}</h3>
+      <p>It is safe on this phone and will be sent as soon as there is a connection. Please do not delete Yesterlore from this phone until it has gone.</p>
+      <button class="btn" data-act="flush">Send it now</button></section>`;
+  }
+
   function viewToday() {
     const t = state.today || {};
     const head = `<p class="date">${esc(new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }))}</p>
-      <h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1>`;
+      <h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1>${waitingCard()}`;
     if (!t.prompt) {
       return `${head}<section class="card"><p>${esc(t.error || 'You have answered every question we have so far. New ones are on the way.')}</p></section>${reminderCard()}`;
     }
@@ -184,11 +340,13 @@
 
     if (p.status === 'skipped') {
       return `${head}<section class="card">${question}
-        <p class="muted">You skipped today. A new question comes tomorrow.</p>
+        <p class="muted">You skipped today. This question will come round again another day.</p>
         <button class="btn" data-act="unskip">Answer it after all</button></section>${reminderCard()}`;
     }
 
-    const text = state.draft != null ? state.draft : (a ? a.body : '');
+    const saved = a ? a.body : '';
+    const text = state.draft != null ? state.draft : saved;
+    const unsaved = state.draft != null && state.draft.trim() !== saved.trim();
     const rec = state.rec;
     let recorder;
     if (rec.phase === 'recording') {
@@ -201,6 +359,7 @@
     } else {
       recorder = `<div class="recorder">
         ${a && a.hasAudio ? `<audio controls preload="metadata" src="${esc(a.audioUrl)}"></audio>` : ''}
+        ${a && a.earlier && a.earlier.length ? `<p class="muted">${a.earlier.length === 1 ? 'Your earlier recording is kept too.' : `Your ${a.earlier.length} earlier recordings are kept too.`}</p>` : ''}
         ${canRecord() ? `<button class="btn record" data-act="record">${a && a.hasAudio ? 'Record again' : 'Record your answer'}</button>` : ''}
         ${rec.error ? `<p class="error" role="alert">${esc(rec.error)}</p>` : ''}</div>`;
     }
@@ -208,10 +367,11 @@
     const answered = !!a;
     return `${head}
       <section class="card">${question}
-        ${answered ? '<p class="saved">Saved. You can add to it or fix the words any time today.</p>' : ''}
+        ${answered && !unsaved ? '<p class="saved">Saved. You can add to it or fix the words whenever you like.</p>' : ''}
         ${recorder}
         <label class="answer-label" for="answer">${a && a.hasAudio ? 'Your words, written out. Fix anything that is wrong.' : canRecord() ? 'Or type your answer' : 'Type your answer'}</label>
         <textarea id="answer" rows="7" placeholder="Take your time. A few sentences is plenty.">${esc(text)}</textarea>
+        ${unsaved ? '<p class="muted">Not saved yet. These words are kept on this phone until you save.</p>' : ''}
         <button class="btn primary" data-act="save" ${rec.phase !== 'idle' ? 'disabled' : ''}>${answered ? 'Save changes' : 'Save my answer'}</button>
         ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><span aria-hidden="true"> · </span><button class="link" data-act="skip">Skip today</button></p>`}
       </section>${reminderCard()}`;
@@ -289,36 +449,36 @@
     const type = (recorder.mimeType || (chunks[0] && chunks[0].type) || 'audio/mp4').split(';')[0];
     const blob = new Blob(chunks, { type });
     recorder = null; stream = null;
-    if (discard) { state.rec = { phase: 'idle', seconds: 0, error: '' }; return render(); }
-    if (!blob.size) { state.rec = { phase: 'idle', seconds: 0, error: 'Nothing was recorded. Please try again.' }; return render(); }
+    const idle = (error) => { state.rec = { phase: 'idle', seconds: 0, error: error || '' }; };
+    if (discard) { idle(); return render(); }
+    if (!blob.size) { idle('Nothing was recorded. Please try again.'); return render(); }
+
+    const prompt = state.today.prompt;
+    // First, the recording is written to this phone. From here on it cannot be lost to a bad connection.
+    const item = { take: newTake(), promptId: prompt.id, type, blob, at: Date.now(), uploaded: false, tries: 0 };
+    busyTakes.add(item.take);
+    await outbox.put(item);
 
     const savedBody = ((state.today.answer && state.today.answer.body) || '').trim();
     const typed = state.draft != null && state.draft.trim() !== savedBody ? state.draft.trim() : '';
-    state.rec = { phase: 'saving', seconds: 0, error: '' };
-    render();
+    const mine = (payload) => { if (payload && payload.prompt && state.today.prompt && payload.prompt.id === state.today.prompt.id) state.today = payload; };
     try {
+      state.rec = { phase: 'saving', seconds: 0, error: '' };
+      render();
       // Anything typed but not yet saved is saved first, so the spoken words are added after it.
-      if (typed) await api('/api/answer', { method: 'PUT', json: { body: typed } });
-      state.today = await api('/api/answer/audio', { method: 'PUT', raw: blob, type });
+      if (typed) { mine(await api('/api/answer?prompt=' + prompt.id, { method: 'PUT', json: { body: typed } })); drafts.clear(prompt.id); state.draft = null; }
+      const payload = await sendTake(item, (phase) => { state.rec = { phase, seconds: 0, error: '' }; render(); });
+      mine(payload);
       state.draft = null;
-      state.stories = null;
+      drafts.clear(prompt.id);
+      idle();
     } catch (err) {
-      state.rec = { phase: 'idle', seconds: 0, error: err.message + ' Your recording was not saved.' };
-      return render();
+      if (err.audioSaved) { mine(err.payload); idle(err.message); }
+      else idle('Your recording is safe on this phone, but it could not be sent yet. It will go as soon as there is a connection.');
     }
-
-    state.rec = { phase: 'writing', seconds: 0, error: '' };
-    render();
-    try {
-      const b64 = await toBase64(blob);
-      const out = await api('/api/answer/transcribe', { method: 'POST', raw: b64, type: 'text/plain' });
-      state.today = out;
-      state.draft = null;
-      state.stories = null;
-      state.rec = { phase: 'idle', seconds: 0, error: '' };
-    } catch (err) {
-      state.rec = { phase: 'idle', seconds: 0, error: err.message };
-    }
+    busyTakes.delete(item.take);
+    state.stories = null;
+    await countWaiting();
     render();
   }
 
@@ -334,16 +494,20 @@
     if (el) state.draft = el.value;
   }
 
-  async function saveAnswer(quiet) {
+  async function saveAnswer() {
     keepDraft();
-    const text = (state.draft || '').trim();
+    const prompt = state.today.prompt;
+    const text = (state.draft != null ? state.draft : (state.today.answer && state.today.answer.body) || '').trim();
     if (!text && !(state.today.answer && state.today.answer.hasAudio)) return flash('Write or record something first.');
     try {
-      state.today = await api('/api/answer', { method: 'PUT', json: { body: text } });
+      state.today = await api('/api/answer?prompt=' + prompt.id, { method: 'PUT', json: { body: text } });
       state.draft = null;
+      drafts.clear(prompt.id);
       state.stories = null;
-      if (!quiet) flash('Saved.');
-    } catch (err) { flash(err.message); }
+      flash('Saved.');
+    } catch (err) {
+      flash(err.offline ? 'No connection. Your words are kept on this phone; tap Save again when you are back online.' : err.message);
+    }
   }
 
   /* ---------- My stories ---------- */
@@ -357,6 +521,8 @@
           <p class="track">${esc(niceDayYear(s.day))} · ${esc(s.trackName)}</p>
           <h2 class="question small">${esc(s.question)}</h2>
           ${s.hasAudio ? `<audio controls preload="none" src="${esc(s.audioUrl)}"></audio>` : ''}
+          ${s.earlier && s.earlier.length ? `<details class="earlier"><summary>${s.earlier.length === 1 ? '1 earlier recording' : s.earlier.length + ' earlier recordings'}</summary>
+            ${s.earlier.map((r) => `<audio controls preload="none" src="${esc(r.url)}"></audio>`).join('')}</details>` : ''}
           ${state.editing === s.id
             ? `<textarea id="edit-${s.id}" rows="8">${esc(s.body)}</textarea>
                <div class="row"><button class="btn primary" data-act="edit-save" data-id="${s.id}">Save</button><button class="btn" data-act="edit-cancel">Cancel</button></div>`
@@ -382,6 +548,9 @@
     } else {
       reminders = reminderCard().replace('class="card quiet"', 'class="inset"') || '<p class="muted">This browser cannot show reminders.</p>';
     }
+    const backup = state.backup
+      ? `<p class="working">Gathering ${state.backup.done} of ${state.backup.total} recordings…</p>`
+      : `<button class="btn" data-act="backup">${me.isAdmin ? 'Download a backup of the whole family' : 'Download my stories'}</button>`;
     let organizer = '';
     if (me.isAdmin) {
       if (!state.people) { loadPeople(); organizer = '<section class="card"><h2>Family</h2><p class="loading">Loading…</p></section>'; }
@@ -390,18 +559,20 @@
           <p class="muted">Each person has a private link. Send it to them once; it signs them in on their phone.</p>
           <ul class="people">${state.people.map((p) => `
             <li>
-              <div><strong>${esc(p.name)}</strong>${p.you ? ' (you)' : ''}
+              <div><strong>${esc(p.name)}</strong>${p.you ? ' (you)' : ''}${p.isAdmin ? ' · organizer' : ''}
                 <span class="muted">${p.answers} ${p.answers === 1 ? 'answer' : 'answers'} · ${p.lastSeen ? 'has signed in' : 'has not opened their link yet'}${p.reminders ? ' · reminders on' : ''}</span></div>
               <div class="row">
                 <button class="btn small" data-act="share" data-id="${p.id}">Send link</button>
                 <button class="link" data-act="relink" data-id="${p.id}">New link</button>
-                ${p.you ? '' : `<button class="link danger" data-act="remove" data-id="${p.id}">Remove</button>`}
+                ${p.you ? '' : `<button class="link" data-act="organizer" data-id="${p.id}">${p.isAdmin ? 'Remove as organizer' : 'Make organizer'}</button>
+                <button class="link danger" data-act="remove" data-id="${p.id}">Remove</button>`}
               </div>
             </li>`).join('')}</ul>
           <form id="add-person" class="row add">
             <label class="grow">Add a family member<input name="name" required maxlength="60" placeholder="First name" autocomplete="off"></label>
             <button class="btn primary" type="submit">Add</button>
-          </form></section>`;
+          </form>
+          <p class="muted tip">A second organizer can send links and download backups if you are not around. If you ever lose your own link, the setup code saved in Cloudflare signs you back in.</p></section>`;
       }
     }
     return `<h1 class="hello">Settings</h1>
@@ -412,6 +583,12 @@
           <button class="btn primary" type="submit">Save</button>
         </form></section>
       <section class="card"><h2>Daily reminder</h2>${reminders}</section>
+      <section class="card"><h2>Keep a copy</h2>
+        <p class="muted">One file with ${me.isAdmin ? "everyone's" : 'your'} words and recordings, readable without Yesterlore. Best done on a computer or on Wi-Fi.</p>
+        ${backup}</section>
+      <section class="card"><h2>Your link</h2>
+        <p class="muted">This link is how you sign in. Use it to open Yesterlore on a new phone.</p>
+        <button class="btn" data-act="my-link">Send my link to myself</button></section>
       ${organizer}`;
   }
 
@@ -420,13 +597,120 @@
     if (state.tab === 'settings') render();
   }
 
-  async function shareLink(p) {
-    const text = `Hi ${p.name}, here is your private Yesterlore link. Open it on your phone to answer one question a day about your life: ${p.link}`;
+  async function shareText(text, copied) {
     if (navigator.share) {
       try { await navigator.share({ text }); return; } catch (err) { if (err && err.name === 'AbortError') return; }
     }
-    try { await navigator.clipboard.writeText(text); flash('Copied. Paste it into a text message to ' + p.name + '.'); }
-    catch (err) { window.prompt('Copy this message and send it to ' + p.name + ':', text); }
+    try { await navigator.clipboard.writeText(text); flash(copied); }
+    catch (err) { window.prompt('Copy this:', text); }
+  }
+
+  const shareLink = (p) => shareText(
+    `Hi ${p.name}, here is your private Yesterlore link. Open it on your phone to answer one question a day about your life: ${p.link}`,
+    'Copied. Paste it into a text message to ' + p.name + '.');
+
+  /* ---------- keeping a copy: one zip file, built on this device ---------- */
+
+  const crcTable = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  // A plain zip with nothing compressed (audio is already compressed), so any computer can open it.
+  async function buildZip(files) {
+    if (files.length > 65000) throw new Error('This backup has too many files for one download.');
+    const enc = new TextEncoder();
+    const now = new Date();
+    const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const f of files) {
+      const data = new Uint8Array(await f.blob.arrayBuffer());
+      const name = enc.encode(f.name);
+      const crc = crc32(data);
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true);
+      local.setUint16(8, 0, true); local.setUint16(10, time, true); local.setUint16(12, date, true);
+      local.setUint32(14, crc, true); local.setUint32(18, data.length, true); local.setUint32(22, data.length, true);
+      local.setUint16(26, name.length, true); local.setUint16(28, 0, true);
+      parts.push(local.buffer, name, f.blob);
+      const cd = new DataView(new ArrayBuffer(46));
+      cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true); cd.setUint16(8, 0x0800, true);
+      cd.setUint16(10, 0, true); cd.setUint16(12, time, true); cd.setUint16(14, date, true);
+      cd.setUint32(16, crc, true); cd.setUint32(20, data.length, true); cd.setUint32(24, data.length, true);
+      cd.setUint16(28, name.length, true); cd.setUint32(42, offset, true);
+      central.push(cd.buffer, name);
+      offset += 30 + name.length + data.length;
+      if (offset > 0xfff00000) throw new Error('This backup is larger than one download can hold. Ask for it to be split by year.');
+    }
+    const cdSize = central.reduce((n, p) => n + (p.byteLength || p.length), 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+  }
+
+  // A page that reads like a book and plays the recordings from the folder beside it.
+  function backupPage(data) {
+    const byPerson = new Map();
+    for (const a of data.answers) { if (!byPerson.has(a.person)) byPerson.set(a.person, []); byPerson.get(a.person).push(a); }
+    const body = [...byPerson].map(([person, answers]) => `<section><h2>${esc(person)}</h2>${answers.map((a) => `
+      <article><p class="meta">${esc(niceDayYear(a.day))} · ${esc(a.track)}</p><h3>${esc(a.question)}</h3>
+      ${a.recordings.map((r) => `<audio controls preload="none" src="${esc(r.file)}"></audio>`).join('')}
+      ${a.words ? `<p>${esc(a.words).replace(/\n/g, '<br>')}</p>` : ''}</article>`).join('')}</section>`).join('');
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(data.family)} · Yesterlore</title>
+<style>body{font:19px/1.6 Georgia,serif;max-width:720px;margin:40px auto;padding:0 20px;color:#211c16;background:#f6f0e4}h1{color:#8a2b1f}h2{margin-top:56px;border-bottom:1px solid #dccfb8}h3{margin:6px 0}article{margin:32px 0}.meta{color:#6a5f52;font:14px sans-serif;text-transform:uppercase;letter-spacing:.08em;margin:0}audio{width:100%;margin:8px 0}</style></head>
+<body><h1>${esc(data.family)}</h1><p class="meta">Saved from Yesterlore on ${esc(new Date(data.exportedAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }))}</p>${body}</body></html>`;
+  }
+
+  async function downloadBackup() {
+    if (state.backup) return;
+    try {
+      const data = await api('/api/export');
+      const recordings = data.answers.flatMap((a) => a.recordings);
+      state.backup = { done: 0, total: recordings.length };
+      render();
+      const files = [];
+      const missing = [];
+      for (const r of recordings) {
+        try {
+          const res = await fetch(new URL(r.url).pathname, { credentials: 'same-origin' });
+          if (!res.ok) throw new Error('missing');
+          files.push({ name: r.file, blob: await res.blob() });
+        } catch (e) { missing.push(r.file); }
+        state.backup.done++;
+        const el = app.querySelector('.working');
+        if (el && state.tab === 'settings') el.textContent = `Gathering ${state.backup.done} of ${state.backup.total} recordings…`;
+      }
+      const text = (s, type) => new Blob([s], { type });
+      const readme = `Yesterlore backup for ${data.family}, saved ${data.exportedAt}.\n\n` +
+        `stories.html   open this in any browser to read and listen\nstories.json   the same content as data, including earlier versions of the words and the untouched machine transcripts\naudio/         every recording, including earlier takes\n` +
+        (missing.length ? `\nThese recordings could not be fetched and are NOT in this backup:\n${missing.join('\n')}\n` : '');
+      files.unshift(
+        { name: 'READ ME.txt', blob: text(readme, 'text/plain') },
+        { name: 'stories.html', blob: text(backupPage(data), 'text/html') },
+        { name: 'stories.json', blob: text(JSON.stringify(data, null, 2), 'application/json') });
+      const zip = await buildZip(files);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(zip);
+      a.download = `yesterlore-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      state.backup = null;
+      flash(missing.length ? `Backup made, but ${missing.length} recordings could not be fetched. They are listed in the READ ME file.` : 'Your backup is downloading.');
+    } catch (err) {
+      state.backup = null;
+      flash(err.message);
+    }
   }
 
   /* ---------- reminders on this device ---------- */
@@ -443,7 +727,7 @@
       const reg = await navigator.serviceWorker.ready;
       const sub = (await reg.pushManager.getSubscription()) ||
         (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(state.me.vapidKey) }));
-      await api('/api/push/subscribe', { method: 'POST', json: { endpoint: sub.endpoint, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+      await api('/api/push/subscribe', { method: 'POST', json: { endpoint: sub.endpoint, tz: tzNow() } });
       state.pushOn = true;
       state.people = null;
       flash('Reminders are on. Your question will arrive at ' + hourLabel(state.me.notifyHour) + '.');
@@ -484,13 +768,21 @@
       if (act === 'record') return startRecording();
       if (act === 'stop') return stopRecording(false);
       if (act === 'cancel-rec') return stopRecording(true);
-      if (act === 'save') { await saveAnswer(false); return render(); }
-      if (act === 'swap') { state.today = await api('/api/today/swap', { method: 'POST', json: {} }); state.draft = null; return render(); }
+      if (act === 'save') return saveAnswer();
+      if (act === 'flush') { await flushOutbox(); if (state.waiting) flash('Still no connection. Your recording stays safe on this phone.'); return; }
+      if (act === 'swap') {
+        const old = state.today.prompt.id;
+        state.today = await api('/api/today/swap', { method: 'POST', json: {} });
+        drafts.clear(old); state.draft = null;
+        return render();
+      }
       if (act === 'skip') { state.today = await api('/api/today/skip', { method: 'POST', json: {} }); return render(); }
       if (act === 'unskip') { state.today = await api('/api/today/skip', { method: 'POST', json: { undo: true } }); return render(); }
       if (act === 'push-on') { await pushOn(); return render(); }
       if (act === 'push-off') { await pushOff(); return render(); }
       if (act === 'push-test') { const r = await api('/api/push/test', { method: 'POST', json: {} }); return flash(r.delivered ? 'Sent. It should appear in a moment.' : 'The test could not be delivered. Try turning reminders off and on again.'); }
+      if (act === 'backup') return downloadBackup();
+      if (act === 'my-link') return shareText(`My Yesterlore link (keep this private): ${state.me.link}`, 'Copied. Paste it somewhere safe, like a note to yourself.');
       if (act === 'edit') { state.editing = id; return render(); }
       if (act === 'edit-cancel') { state.editing = null; return render(); }
       if (act === 'edit-save') {
@@ -507,8 +799,16 @@
         if (!window.confirm(`Make a new link for ${person.name}? Their old link will stop working, and they will need the new one to sign in again.`)) return;
         const r = await api('/api/people/' + id + '/relink', { method: 'POST', json: {} });
         person.link = r.link;
+        if (person.you) state.me.link = r.link;
         render();
         return shareLink(person);
+      }
+      if (act === 'organizer' && person) {
+        const on = !person.isAdmin;
+        if (on && !window.confirm(`Make ${person.name} an organizer? They will be able to see everyone's links, add and remove people, and download the whole family's backup.`)) return;
+        await api('/api/people/' + id + '/organizer', { method: 'POST', json: { on } });
+        state.people = null;
+        return render();
       }
       if (act === 'remove' && person) {
         if (!window.confirm(`Remove ${person.name}? Their link will stop working. Their answers and recordings are kept.`)) return;
@@ -544,13 +844,21 @@
     }
   });
 
-  app.addEventListener('input', (e) => { if (e.target.id === 'answer') state.draft = e.target.value; });
+  // Every keystroke in the answer box is kept on this phone, so closing the app loses nothing.
+  app.addEventListener('input', (e) => {
+    if (e.target.id !== 'answer') return;
+    state.draft = e.target.value;
+    if (state.today && state.today.prompt) drafts.set(state.today.prompt.id, state.draft);
+  });
 
-  // Coming back to the app on a new day should show the new question.
+  window.addEventListener('online', () => flushOutbox());
+
+  // Coming back to the app: send anything waiting, and on a new day show the new question.
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible' || !state.me || state.rec.phase !== 'idle') return;
-    const typing = state.draft != null && state.draft.trim() !== ((state.today && state.today.answer && state.today.answer.body) || '');
-    if (typing) return;
+    flushOutbox();
+    const saved = (state.today && state.today.answer && state.today.answer.body) || '';
+    if (state.draft != null && state.draft.trim() !== saved.trim()) return; // mid-thought: leave the page alone
     await loadToday();
     if (state.tab === 'today') render();
   });
