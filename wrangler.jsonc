@@ -31,9 +31,21 @@
   ],
   "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "yesterlore-audio" }],
   "ai": { "binding": "AI" },
-  "triggers": { "crons": ["0 * * * *"] }
+  "triggers": { "crons": ["0 * * * *"] },
   // PREVIEWS: builds of any branch other than main. They get their own test database and bucket and never
-  // see the family's real words or recordings. The block is added with the test database's id when that
-  // database is created (see CLAUDE.md, "Before the first upload").
-  // Secrets, set in the dashboard and never in this file: SETUP_CODE (production and Previews).
+  // see the family's real words or recordings. Previews inherit nothing above; each binding is repeated here.
+  // The hourly job (reminders, daily copy) runs only on the live site.
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "yesterlore-test",
+        "database_id": "102e2ea8-d362-47ba-bf94-336badece5ee",
+        "migrations_dir": "migrations"
+      }
+    ],
+    "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "yesterlore-test-audio" }],
+    "ai": { "binding": "AI" }
+  }
+  // Secrets, set in the dashboard and never in this file: SETUP_CODE (production, and separately for Previews).
 }

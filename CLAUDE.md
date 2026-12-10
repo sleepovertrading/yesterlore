@@ -39,10 +39,11 @@ The people using it are Guido's relatives, some of them elderly, on phones. What
   Do not change the production domain.
 
 ## Before the first upload (done once)
-- [ ] Guido: repo `sleepovertrading/yesterlore` exists and is connected to Cloudflare with branch builds on.
+- [x] Guido: repo `sleepovertrading/yesterlore` exists (2026-12-09).
+- [ ] Guido: repo connected to Cloudflare with branch builds on.
 - [ ] Guido: `SETUP_CODE` secret added for production and for Previews.
-- [ ] Claude: test database and bucket created; `previews` block added to `wrangler.jsonc`.
-- [ ] Claude: migration `0003_keep_everything.sql` applied to the real database (0001 and 0002 already are).
+- [x] Claude: test database `yesterlore-test` and bucket `yesterlore-test-audio` created (2026-12-09); `previews` block in `wrangler.jsonc`.
+- [x] Claude: migrations 0001 to 0003 applied to both the real and the test database (2026-12-09).
 - [ ] Guido: `yesterlore.com` active in Cloudflare; then the `routes` block is uncommented.
 - [ ] Together: recording, transcription and reminders tested on an iPhone before any relative gets a link.
 
