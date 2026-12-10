@@ -193,3 +193,40 @@ details.card[open] > summary { margin-bottom: 12px; }
 
 @media (prefers-reduced-motion: reduce) { .dot { animation: none; } .btn:active { transform: none; } }
 @media (max-width: 380px) { .question { font-size: 25px; } .hello { font-size: 27px; } .brand { font-size: 40px; } .timer { font-size: 50px; } }
+
+/* ---- family: people, quotes, story books ---- */
+.section { font: 700 24px/1.2 var(--slab); margin: 34px 0 14px; }
+.card + .section, .pull + .section { margin-top: 40px; }
+.back { display: inline-flex; padding-left: 0; margin-bottom: 4px; }
+.reading { font-weight: 700; }
+.people.who li { padding: 0; }
+.rowlink { display: block; width: 100%; text-align: left; font: inherit; color: var(--ink); background: none; border: 0; padding: 14px 0; cursor: pointer; min-height: 56px; }
+.rowlink strong { display: block; font-size: 20px; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.people.who + .btn { margin-top: 8px; }
+.link.plain { padding: 0; min-height: 0; font-weight: 700; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 0 !important; }
+.chip { font: 700 16px/1.2 var(--text); color: var(--ink); background: #fff; border: 2px solid var(--ink); border-radius: 20px; padding: 8px 14px; min-height: 40px; cursor: pointer; }
+.chip.x { border-color: transparent; font-weight: 400; color: var(--soft); text-decoration: underline; padding: 8px 4px; margin-left: -4px; }
+.chip.add { border-style: dashed; font-weight: 400; }
+/* A direct quote: their exact words, set apart. */
+.pull { margin: 0 0 18px; padding: 16px 18px 14px; background: var(--card); border-left: 6px solid var(--red); border-radius: 0 5px 5px 0; box-shadow: 0 2px 0 rgba(20, 33, 61, 0.10); }
+.pull p { font: 600 23px/1.3 var(--slab); margin: 0 0 8px; }
+.pull p::before { content: "\201C"; } .pull p::after { content: "\201D"; }
+.pull footer { color: var(--soft); font-size: 16px; }
+fieldset { border: 0; padding: 0; margin: 0 0 16px; }
+legend { font-weight: 700; font-size: 17px; padding: 0; margin-bottom: 6px; }
+.choices { display: flex; gap: 8px; }
+.choice { flex: 1 1 0; margin: 0; }
+.choice input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
+.choice span { display: flex; align-items: center; justify-content: center; min-height: 54px; border: 2px solid var(--edge); border-radius: 6px; background: #fff; font-weight: 400; }
+.choice input:checked + span { border-color: var(--ink); background: var(--ink); color: #fff; font-weight: 700; }
+.choice input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
+.book { background: var(--card); border: 1px solid var(--edge); border-radius: 5px; padding: 26px 22px 12px; margin: 6px 0 20px; box-shadow: 0 2px 0 rgba(20, 33, 61, 0.10); }
+.booktitle { font: 700 36px/1.1 var(--slab); margin: 0 0 12px; padding-bottom: 12px; border-bottom: 4px solid var(--red); letter-spacing: -0.01em; }
+.book h2 { font: 700 25px/1.2 var(--slab); margin: 40px 0 12px; }
+.book section p { font-size: 20px; line-height: 1.65; margin: 0 0 18px; }
+.said { background: #fdeebf; padding: 1px 3px; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.bookactions { margin-bottom: 20px; }
+.about .card h2 { font-size: 22px; }
+.about a.brand { text-decoration: none; }
+.tab { font-size: 16px; }

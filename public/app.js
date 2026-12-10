@@ -22,6 +22,12 @@
     waiting: 0,        // recordings on this phone that the server does not have yet
     backup: null,      // { done, total } while a backup is being gathered
     recovery: '',      // a recovery code just made, shown until the organizer says it is saved
+    family: null,      // people, latest stories and books for the Family tab
+    fview: { kind: 'home' }, // which Family screen: home | person | quotes | builder | book
+    person: null,
+    quotes: null,
+    book: null,
+    bookWork: null,    // progress while a story book is being written
   };
 
   /* ---------- small helpers ---------- */
@@ -187,6 +193,7 @@
 
   async function start() {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+    if (location.pathname === '/about') return renderAbout();
     if (location.pathname === '/owner') return renderOwner();
     if (location.pathname.startsWith('/start/')) return renderStart(location.pathname.slice(7));
     try {
@@ -249,7 +256,8 @@
           <button class="btn" type="submit">Sign me back in</button>
           <p class="error" id="recover-error" role="alert"></p>
         </form></details>
-      <p class="muted foot">New families join Yesterlore by invitation.</p></main>`;
+      <p class="muted foot">New families join Yesterlore by invitation.</p>
+      <p class="foot">${promiseLink}</p></main>`;
     document.getElementById('paste').addEventListener('submit', (e) => {
       e.preventDefault();
       const raw = String(new FormData(e.target).get('link') || '').trim();
@@ -300,7 +308,8 @@
         <label>Your first name<input name="name" required maxlength="60" autocomplete="given-name"></label>
         <button class="btn primary" type="submit">Start</button>
         <p class="error" id="start-error" role="alert"></p>
-      </form></main>`;
+      </form>
+      <p class="foot">${promiseLink}</p></main>`;
     document.getElementById('start').addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
@@ -373,9 +382,9 @@
         <span class="who">${esc(state.me.family)}</span>
       </header>
       ${state.notice ? `<p class="notice" role="status">${esc(state.notice)}</p>` : ''}
-      <main class="page">${state.tab === 'today' ? viewToday() : state.tab === 'stories' ? viewStories() : viewSettings()}</main>
+      <main class="page">${state.tab === 'today' ? viewToday() : state.tab === 'stories' ? viewStories() : state.tab === 'family' ? viewFamily() : viewSettings()}</main>
       <nav class="tabs" aria-label="Sections">
-        ${tabButton('today', 'Today')}${tabButton('stories', 'My stories')}${tabButton('settings', 'Settings')}
+        ${tabButton('today', 'Today')}${tabButton('stories', 'My stories')}${tabButton('family', 'Family')}${tabButton('settings', 'Settings')}
       </nav>`;
     restoreFocus(keep);
   }
@@ -557,6 +566,8 @@
     }
     busyTakes.delete(item.take);
     state.stories = null;
+    state.family = null; state.quotes = null;
+    api('/api/family/read', { method: 'POST', json: {} }).catch(() => {});
     await countWaiting();
     render();
   }
@@ -583,6 +594,8 @@
       state.draft = null;
       drafts.clear(prompt.id);
       state.stories = null;
+      state.family = null; state.quotes = null;
+      api('/api/family/read', { method: 'POST', json: {} }).catch(() => {});
       flash('Saved.');
     } catch (err) {
       flash(err.offline ? 'No connection. Your words are kept on this phone; tap Save again when you are back online.' : err.message);
@@ -614,6 +627,253 @@
   async function loadStories() {
     try { state.stories = (await api('/api/answers')).answers; } catch (err) { state.stories = []; flash(err.message); }
     if (state.tab === 'stories') render();
+  }
+
+  /* ---------- what Yesterlore promises, in public ---------- */
+
+  // This page is a promise to every family. Each line must stay true of the code. When a feature changes
+  // what happens to people's words, change this page in the same piece of work (see CLAUDE.md).
+  const PROMISES = [
+    ['Your words are kept exactly as you said them',
+      'Every recording is stored as you made it. If you record again, the earlier recording is kept too. Nothing you say is trimmed, cleaned up or replaced.'],
+    ['Fixing the written words never loses the original',
+      'When a recording is written out, you can correct the words. The earlier wording is kept beside the new one, and so is the first written-out version of every recording.'],
+    ['A direct quote is always word for word',
+      'Before anything is shown as a quote, Yesterlore checks it against the original answer, character by character. If it does not match exactly, it is not shown as a quote. Quotes are never tidied, shortened or stitched together.'],
+    ['Story books retell; they never replace',
+      'A story book is a new piece of writing built around your family\'s own words. It uses only what your family said, and it marks which lines are direct quotes. Your original answers and recordings stay exactly as they were, beside every book.'],
+    ['Nothing is thrown away',
+      'Yesterlore has no delete button for stories or recordings. If someone leaves the family\'s Yesterlore, their link stops working and everything they told stays.'],
+    ['Only your family can read and hear your stories',
+      'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with a private link that belongs to you alone.'],
+    ['You can take everything with you',
+      'From Settings you can download one file with every answer, every recording, every earlier version and every story book. It opens on any computer without Yesterlore.'],
+    ['What helps with the writing',
+      'Two services do specific jobs. A speech-to-text service at Cloudflare writes out your recordings. Claude, made by Anthropic, reads answers to find who they are about and which lines to quote, and writes story books when your organizer asks for one. Your words are sent to them only for those jobs.'],
+    ['Who runs it',
+      'Yesterlore is run by one person, not an advertising company. Your stories are never sold and never used for advertising. The page used to look after the site shows how many stories each family has, not what they say.'],
+  ];
+
+  function renderAbout() {
+    app.innerHTML = `<main class="page narrow about">
+      <a class="brand small" href="/">Yesterlore</a>
+      <h1 class="hello">How your stories are kept</h1>
+      <p class="lede">Family stories cannot be told twice. These are the promises Yesterlore is built on.</p>
+      ${PROMISES.map(([title, text]) => `<section class="card"><h2>${esc(title)}</h2><p>${esc(text)}</p></section>`).join('')}
+      <p><a class="link" href="/">Back to Yesterlore</a></p></main>`;
+    window.scrollTo(0, 0);
+  }
+  const promiseLink = `<a class="link" href="/about">How your stories are kept</a>`;
+
+  /* ---------- Family: people, quotes and story books ---------- */
+
+  const AUDIENCES = [
+    ['family', 'The whole family'],
+    ['children', 'Young children, to read aloud'],
+    ['grandchildren', 'Grandchildren who never met them'],
+    ['storytellers', 'The storytellers, as a keepsake'],
+  ];
+
+  async function loadFamily(quiet) {
+    try { state.family = await api('/api/family'); }
+    catch (err) { state.family = { people: [], recent: [], books: [], error: err.message }; }
+    if (state.tab === 'family' && !quiet) render();
+    readNew();
+  }
+
+  // New and changed answers are read a few at a time for who they are about and what to quote.
+  let reading = false;
+  async function readNew() {
+    if (reading || !state.family || !state.family.aiOn || !state.family.pending) return;
+    reading = true;
+    try {
+      for (let i = 0; i < 12; i++) {
+        const out = await api('/api/family/read', { method: 'POST', json: {} });
+        if (!out.done || !out.remaining) break;
+      }
+    } catch (e) {}
+    reading = false;
+    const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    try { state.family = await api('/api/family'); } catch (e) {}
+    if (state.fview.kind === 'person') await openPerson(state.fview.id, true);
+    if (state.tab === 'family' && !typing) render();
+  }
+
+  async function openPerson(id, quiet) {
+    try { state.person = await api('/api/family/people/' + id); state.fview = { kind: 'person', id }; }
+    catch (err) { return flash(err.message); }
+    if (!quiet) { render(); window.scrollTo(0, 0); }
+  }
+
+  const pull = (q) => `<blockquote class="pull"><p>${esc(q.text)}</p><footer>${esc(q.teller)}${q.day ? ', ' + esc(niceDayYear(q.day)) : ''}</footer></blockquote>`;
+
+  function familyStory(s) {
+    const mine = s.personId === state.me.id || state.me.isAdmin;
+    return `<article class="card indexed story">
+      <p class="track">${esc(s.trackName)}</p>
+      <p class="when">${s.tellerId ? `<button class="link plain" data-act="person" data-id="${s.tellerId}">${esc(s.teller)}</button>` : esc(s.teller)}, ${esc(niceDayYear(s.day))}</p>
+      <h2 class="question small">${esc(s.question)}</h2>
+      ${s.audioUrl ? `<audio controls preload="none" src="${esc(s.audioUrl)}"></audio>` : ''}
+      ${s.body ? `<div class="body">${esc(s.body).replace(/\n/g, '<br>')}</div>` : '<p class="muted">Recording only, no written words yet.</p>'}
+      ${s.people.length || mine ? `<p class="chips"><span class="muted">About</span>
+        ${s.people.map((p) => `<button class="chip" data-act="person" data-id="${p.id}">${esc(p.name)}</button>${mine ? `<button class="chip x" data-act="not-about" data-id="${s.id}" data-who="${p.id}" aria-label="This story is not about ${esc(p.name)}">not them</button>` : ''}`).join('')}
+        ${mine ? `<button class="chip add" data-act="add-about" data-id="${s.id}">Add a person</button>` : ''}</p>` : ''}
+    </article>`;
+  }
+
+  function viewFamily() {
+    const v = state.fview;
+    if (v.kind === 'person') return viewPerson();
+    if (v.kind === 'quotes') return viewQuotes();
+    if (v.kind === 'builder') return viewBuilder();
+    if (v.kind === 'book') return viewBook();
+    const f = state.family;
+    if (!f) { loadFamily(); return '<p class="loading">Gathering the family\'s stories…</p>'; }
+    const counts = (p) => [p.told ? `told ${p.told}` : '', p.mentioned ? `in ${p.mentioned} ${p.mentioned === 1 ? 'story' : 'stories'}` : ''].filter(Boolean).join(', ') || 'no stories yet';
+    return `<h1 class="hello">${esc(state.me.family)}</h1>
+      ${f.error ? `<p class="error">${esc(f.error)}</p>` : ''}
+      ${f.aiOn && f.pending ? `<p class="muted reading">Reading ${f.pending} new ${f.pending === 1 ? 'story' : 'stories'} for people and quotes…</p>` : ''}
+      <section class="card"><h2>People</h2>
+        <p class="muted">Tap a name to see every story they told and every story told about them.</p>
+        <ul class="people who">${f.people.map((p) => `<li><button class="rowlink" data-act="person" data-id="${p.id}">
+          <strong>${esc(p.name)}</strong><span class="muted">${p.relation ? esc(p.relation) + ', ' : ''}${counts(p)}</span></button></li>`).join('')}</ul>
+        ${f.quoteCount ? `<button class="btn" data-act="quotes">See all ${f.quoteCount} quotes</button>` : ''}
+        <form id="add-subject" class="row add"><label class="grow">Add someone the family talks about<input name="name" required maxlength="60" placeholder="Abuela Carmen" autocomplete="off"></label>
+          <button class="btn" type="submit">Add</button></form>
+      </section>
+      <section class="card"><h2>Story books</h2>
+        ${f.books.length ? `<ul class="people who">${f.books.map((b) => `<li><button class="rowlink" data-act="book" data-id="${b.id}"><strong>${esc(b.title)}</strong>
+          <span class="muted">${b.written >= b.chapters ? `${b.chapters} ${b.chapters === 1 ? 'chapter' : 'chapters'}` : `${b.written} of ${b.chapters} chapters written`}, ${esc(niceDayYear(b.made.slice(0, 10)))}</span></button></li>`).join('')}</ul>`
+          : '<p class="muted">A story book weaves your family\'s answers into chapters, with their own words quoted exactly.</p>'}
+        ${!f.aiOn ? '<p class="muted">Story books and quotes are not switched on yet.</p>'
+          : f.canWrite ? '<button class="btn primary" data-act="builder">Write a family story book</button>'
+          : '<p class="muted">Your family\'s organizer can write a story book.</p>'}
+      </section>
+      ${f.recent.length ? `<h2 class="section">Latest stories</h2>${f.recent.map(familyStory).join('')}` : '<section class="card quiet"><p>When anyone in the family answers a question, their story appears here.</p></section>'}
+      <p class="foot">${promiseLink}</p>`;
+  }
+
+  const backHome = `<button class="link back" data-act="family-home">Back to the family</button>`;
+
+  function viewPerson() {
+    const d = state.person;
+    const p = d.person;
+    const others = (state.family ? state.family.people : []).filter((x) => x.id !== p.id);
+    return `${backHome}
+      <h1 class="hello">${esc(p.name)}</h1>
+      <p class="muted count">${p.relation ? esc(p.relation) + '. ' : ''}${d.told.length} told, ${d.about.length} told about ${p.member ? 'them' : esc(p.name)}.</p>
+      ${state.family && state.family.aiOn && state.family.canWrite && d.count >= 3 ? `<button class="btn" data-act="builder" data-id="${p.id}">Write a story book about ${esc(p.name)}</button>` : ''}
+      ${d.quotes.length ? `<h2 class="section">In the family's own words</h2>${d.quotes.slice(0, 12).map(pull).join('')}` : ''}
+      ${d.told.length ? `<h2 class="section">Stories ${esc(p.name)} told</h2>${d.told.map(familyStory).join('')}` : ''}
+      ${d.about.length ? `<h2 class="section">Stories about ${esc(p.name)}</h2>${d.about.map(familyStory).join('')}` : ''}
+      ${!d.count ? '<section class="card quiet"><p>No stories yet. They will gather here as the family answers.</p></section>' : ''}
+      ${state.me.isAdmin ? `<details class="card quiet"><summary>Fix this entry</summary>
+        <form id="fix-subject" data-id="${p.id}">
+          ${p.member ? '' : `<label>Name<input name="name" value="${esc(p.name)}" required maxlength="60"></label>`}
+          <label>Who they are<input name="relation" value="${esc(p.relation)}" maxlength="80" placeholder="Guido's grandmother"></label>
+          <button class="btn" type="submit">Save</button></form>
+        ${p.member || !others.length ? '' : `<form id="merge-subject" data-id="${p.id}">
+          <label>Same person as someone else on the list? Combine into<select name="into">${others.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select></label>
+          <button class="btn" type="submit">Combine</button></form>`}</details>` : ''}`;
+  }
+
+  function viewQuotes() {
+    const qs = state.quotes;
+    if (!qs) { api('/api/family/quotes').then((d) => { state.quotes = d.quotes; if (state.tab === 'family') render(); }).catch((e) => flash(e.message)); return '<p class="loading">Gathering quotes…</p>'; }
+    return `${backHome}<h1 class="hello">In their own words</h1>
+      <p class="muted count">Every line here is copied word for word from the answer it came from.</p>
+      ${qs.length ? qs.map(pull).join('') : '<section class="card quiet"><p>Quotes appear here as stories are read.</p></section>'}`;
+  }
+
+  function viewBuilder() {
+    const w = state.bookWork;
+    if (w) {
+      return `<h1 class="hello">${esc(w.title || 'Planning your book')}</h1>
+        <section class="card"><p class="working">${w.error ? '' : w.chapters ? `Writing chapter ${Math.min(w.written + 1, w.chapters)} of ${w.chapters}…` : 'Reading the stories and planning the chapters…'}</p>
+          ${w.error ? `<p class="error">${esc(w.error)}</p><div class="row">${w.id ? '<button class="btn primary" data-act="book-continue">Keep writing</button>' : ''}<button class="btn" data-act="family-home">Back to the family</button></div>`
+            : '<p class="muted">This takes a few minutes. Keep this page open; what is written so far is saved as it goes.</p>'}</section>`;
+    }
+    const people = state.family ? state.family.people.filter((p) => p.told + p.mentioned >= 3) : [];
+    const lengths = (state.family && state.family.lengths) || { short: 'Short', medium: 'Medium', long: 'Long' };
+    return `${backHome}<h1 class="hello">Write a family story book</h1>
+      <form id="book" class="card">
+        <fieldset><legend>How long</legend><div class="choices">${Object.entries(lengths).map(([key, label]) => `<label class="choice"><input type="radio" name="length" value="${key}" ${key === 'medium' ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div></fieldset>
+        <label>Who it is for<select name="audience">${AUDIENCES.map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join('')}<option value="custom">Someone else (describe below)</option></select></label>
+        <label id="custom-audience" hidden>Describe the readers<input name="custom" maxlength="120" placeholder="My cousins in Puerto Rico"></label>
+        <label>Who it is about<select name="subject"><option value="">The whole family</option>${people.map((p) => `<option value="${p.id}" ${state.fview.id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label>Central theme, if you have one<input name="theme" maxlength="160" placeholder="Leaving home, kitchens, hard work, first loves"></label>
+        <button class="btn primary" type="submit">Write the book</button>
+        <p class="muted tip">The book uses only what your family said. Direct quotes are checked word for word, and your original answers are never changed.</p>
+      </form>`;
+  }
+
+  // Checked quotes arrive marked [[Q:answer number]]words[[/Q]].
+  function chapterHtml(text, sources, plain) {
+    const paras = String(text).split(/\n{2,}/).map((para) => esc(para).replace(/\[\[Q:(\d+)\]\]([\s\S]*?)\[\[\/Q\]\]/g, (all, id, words) => {
+      const src = sources && sources[id];
+      return plain ? `“${words}”` : `<q class="said"${src ? ` title="${esc(src.teller)}, in their own words"` : ''}>${words}</q>`;
+    }).replace(/\n/g, '<br>'));
+    return paras.map((x) => `<p>${x}</p>`).join('');
+  }
+
+  function viewBook() {
+    const b = state.book;
+    if (!b) return '<p class="loading">Opening the book…</p>';
+    const unfinished = b.chapters.length < b.planned.length;
+    return `${backHome}
+      <article class="book">
+        <h1 class="booktitle">${esc(b.title)}</h1>
+        <p class="muted">Written from ${esc(state.me.family)}'s own answers, ${esc(niceDayYear(b.made.slice(0, 10)))}. <span class="said">Highlighted lines</span> are their exact words.</p>
+        ${b.chapters.map((c) => `<section><h2>${esc(c.title)}</h2>${chapterHtml(c.body, b.sources)}</section>`).join('')}
+      </article>
+      ${unfinished ? `<section class="card"><p>${b.chapters.length} of ${b.planned.length} chapters are written.</p>${state.me.isAdmin ? '<button class="btn primary" data-act="book-continue">Keep writing</button>' : ''}</section>` : ''}
+      <div class="row bookactions"><button class="btn" data-act="book-download">Download this book</button><button class="btn" data-act="book-print">Print</button></div>`;
+  }
+
+  // A book as one file that opens anywhere, used for the download and inside the backup.
+  function bookFile(b, family) {
+    const chapters = b.chapters.map((c) => `<section><h2>${esc(c.title)}</h2>${chapterHtml(c.body !== undefined ? c.body : c.text, b.sources, true)}</section>`).join('');
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(b.title)}</title>
+<style>body{font:20px/1.65 Georgia,"Times New Roman",serif;max-width:680px;margin:48px auto;padding:0 22px;color:#14213d;background:#fff}h1{font:700 40px/1.1 Rockwell,Georgia,serif;margin:0 0 8px;padding-bottom:10px;border-bottom:4px solid #c8102e}h2{font:700 26px/1.2 Rockwell,Georgia,serif;margin:56px 0 12px}.note{color:#44546a;font:16px/1.5 -apple-system,"Segoe UI",Arial,sans-serif}p{margin:0 0 18px}@media print{body{margin:0;max-width:none}h2{break-after:avoid}}</style></head>
+<body><h1>${esc(b.title)}</h1><p class="note">Written from ${esc(family)}'s own answers on Yesterlore. Lines in quotation marks are their exact words.</p>${chapters}</body></html>`;
+  }
+
+  async function openBook(id) {
+    state.book = null; state.fview = { kind: 'book', id }; render(); window.scrollTo(0, 0);
+    try { state.book = await api('/api/books/' + id); } catch (err) { state.fview = { kind: 'home' }; flash(err.message); return; }
+    render();
+  }
+
+  // Chapters are written one request at a time, so a dropped connection loses at most the chapter in progress.
+  async function writeBook(id, title) {
+    state.fview = { kind: 'builder' };
+    state.bookWork = { id, title, written: 0, chapters: 0, error: '' };
+    try {
+      const first = await api('/api/books/' + id);
+      state.bookWork.written = first.chapters.length; state.bookWork.chapters = first.planned.length; state.bookWork.title = first.title;
+      render();
+      while (state.bookWork.written < state.bookWork.chapters) {
+        const out = await api('/api/books/' + id + '/write', { method: 'POST', json: {} });
+        state.bookWork.written = out.written; state.bookWork.chapters = out.chapters;
+        const el = app.querySelector('.working');
+        if (el && state.tab === 'family') el.textContent = out.done ? 'Finishing…' : `Writing chapter ${Math.min(out.written + 1, out.chapters)} of ${out.chapters}…`;
+        if (out.done) break;
+      }
+      state.bookWork = null; state.family = null;
+      await openBook(id);
+    } catch (err) {
+      state.bookWork.error = (err.offline ? 'The connection dropped. ' : err.message + ' ') + 'What is written so far is saved.';
+      state.family = null;
+      if (state.tab === 'family') render();
+    }
+  }
+
+  function downloadFile(name, text, type) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
   /* ---------- Settings ---------- */
@@ -671,7 +931,8 @@
       <section class="card"><h2>Your link</h2>
         <p class="muted">This link is how you sign in. Use it to open Yesterlore on a new phone.</p>
         <button class="btn" data-act="my-link">Send my link to myself</button></section>
-      ${organizer}`;
+      ${organizer}
+      <p class="foot">${promiseLink}</p>`;
   }
 
   async function loadPeople() {
@@ -775,12 +1036,13 @@
       }
       const text = (s, type) => new Blob([s], { type });
       const readme = `Yesterlore backup for ${data.family}, saved ${data.exportedAt}.\n\n` +
-        `stories.html   open this in any browser to read and listen\nstories.json   the same content as data, including earlier versions of the words and the untouched machine transcripts\naudio/         every recording, including earlier takes\n` +
+        `stories.html   open this in any browser to read and listen\nstories.json   the same content as data: earlier versions of the words, untouched machine transcripts, who each story is about, checked quotes, and story books\naudio/         every recording, including earlier takes\nbooks/         every story book, each a page that opens in any browser\n` +
         (missing.length ? `\nThese recordings could not be fetched and are NOT in this backup:\n${missing.join('\n')}\n` : '');
       files.unshift(
         { name: 'READ ME.txt', blob: text(readme, 'text/plain') },
         { name: 'stories.html', blob: text(backupPage(data), 'text/html') },
-        { name: 'stories.json', blob: text(JSON.stringify(data, null, 2), 'application/json') });
+        { name: 'stories.json', blob: text(JSON.stringify(data, null, 2), 'application/json') },
+        ...(data.books || []).map((b) => ({ name: b.file, blob: text(bookFile(b, data.family), 'text/html') })));
       const zip = await buildZip(files);
       const a = document.createElement('a');
       a.href = URL.createObjectURL(zip);
@@ -832,6 +1094,7 @@
   /* ---------- events ---------- */
 
   app.addEventListener('change', (e) => {
+    if (e.target.name === 'audience') { const c = document.getElementById('custom-audience'); if (c) c.hidden = e.target.value !== 'custom'; }
     if (e.target.id === 'code-saved') document.getElementById('code-done').disabled = !e.target.checked;
   });
 
@@ -846,6 +1109,7 @@
     if (tab) {
       if (state.rec.phase === 'recording') return flash('Stop your recording first.');
       keepDraft();
+      if (tab.dataset.tab === 'family' && state.tab === 'family' && !state.bookWork) state.fview = { kind: 'home' };
       state.tab = tab.dataset.tab;
       state.editing = null;
       render();
@@ -874,6 +1138,31 @@
       if (act === 'push-off') { await pushOff(); return render(); }
       if (act === 'push-test') { const r = await api('/api/push/test', { method: 'POST', json: {} }); return flash(r.delivered ? 'Sent. It should appear in a moment.' : 'The test could not be delivered. Try turning reminders off and on again.'); }
       if (act === 'backup') return downloadBackup();
+      if (act === 'family-home') { state.fview = { kind: 'home' }; state.bookWork = null; if (!state.family) loadFamily(true); render(); return window.scrollTo(0, 0); }
+      if (act === 'person') return openPerson(id);
+      if (act === 'quotes') { state.fview = { kind: 'quotes' }; render(); return window.scrollTo(0, 0); }
+      if (act === 'builder') { state.fview = { kind: 'builder', id: id || 0 }; state.bookWork = null; render(); return window.scrollTo(0, 0); }
+      if (act === 'book') return openBook(id);
+      if (act === 'book-continue') return writeBook(state.bookWork ? state.bookWork.id : state.book.id, state.bookWork ? state.bookWork.title : state.book.title);
+      if (act === 'book-download') return downloadFile(state.book.title.replace(/[^\w ]+/g, '').trim().replace(/ +/g, '-') + '.html', bookFile(state.book, state.me.family), 'text/html');
+      if (act === 'book-print') {
+        const w = window.open('', '_blank');
+        if (!w) return flash('Your browser blocked the print window. Use Download instead.');
+        w.document.write(bookFile(state.book, state.me.family)); w.document.close(); w.focus(); w.print();
+        return;
+      }
+      if (act === 'add-about' || act === 'not-about') {
+        let payload;
+        if (act === 'add-about') {
+          const name = (window.prompt('Who is this story about? Type their name.') || '').trim();
+          if (!name) return;
+          payload = { name };
+        } else payload = { subjectId: Number(btn.dataset.who), remove: true };
+        await api('/api/answers/' + id + '/people', { method: 'POST', json: payload });
+        state.family = await api('/api/family');
+        if (state.fview.kind === 'person') await openPerson(state.fview.id, true);
+        return render();
+      }
       if (act === 'new-recovery') {
         if (!window.confirm("Make a new recovery code for your family? The old code will stop working.")) return;
         state.recovery = (await api('/api/family/recovery', { method: 'POST', json: {} })).recoveryCode;
@@ -931,6 +1220,43 @@
         state.people = null;
         flash('Saved.');
       } catch (err) { flash(err.message); }
+    }
+    if (e.target.id === 'add-subject') {
+      e.preventDefault();
+      const name = String(new FormData(e.target).get('name')).trim();
+      try { const out = await api('/api/family/people', { method: 'POST', json: { name } }); state.family = null; await openPerson(out.id); }
+      catch (err) { flash(err.message); }
+    }
+    if (e.target.id === 'fix-subject' || e.target.id === 'merge-subject') {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const id = Number(e.target.dataset.id);
+      try {
+        if (e.target.id === 'merge-subject') {
+          const into = Number(f.get('into'));
+          const target = state.family.people.find((x) => x.id === into);
+          if (!window.confirm(`Combine ${state.person.person.name} into ${target ? target.name : 'that person'}? Their stories will all appear under ${target ? target.name : 'that person'}.`)) return;
+          const out = await api('/api/family/people/' + id, { method: 'POST', json: { into } });
+          state.family = await api('/api/family');
+          await openPerson(out.id);
+        } else {
+          await api('/api/family/people/' + id, { method: 'POST', json: { name: f.get('name') || undefined, relation: f.get('relation') } });
+          state.family = await api('/api/family');
+          await openPerson(id);
+          flash('Saved.');
+        }
+      } catch (err) { flash(err.message); }
+    }
+    if (e.target.id === 'book') {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const audience = f.get('audience') === 'custom' ? String(f.get('custom') || '').trim() || 'family' : f.get('audience');
+      state.bookWork = { id: 0, title: '', written: 0, chapters: 0, error: '' };
+      render(); window.scrollTo(0, 0);
+      try {
+        const out = await api('/api/books', { method: 'POST', json: { length: f.get('length'), audience, theme: f.get('theme'), subjectId: Number(f.get('subject')) || undefined } });
+        await writeBook(out.id, out.title);
+      } catch (err) { state.bookWork = { id: 0, title: 'That did not work', written: 0, chapters: 0, error: err.message }; render(); }
     }
     if (e.target.id === 'add-person') {
       e.preventDefault();
