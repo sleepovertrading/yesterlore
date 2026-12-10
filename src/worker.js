@@ -5,8 +5,11 @@
 //   STORAGE     Nothing a person says or writes is thrown away. Every recording is kept (recordings),
 //               every version of the written words is kept (answer_revisions), and the database is
 //               copied into the bucket once a day (backups/).
-//   CONTINUITY  The family can always get back in (personal links, an organizer recovery code, more
-//               than one organizer) and can always take everything out (/api/export).
+//   CONTINUITY  A family can always get back in (personal links, its own recovery code, more than one
+//               organizer) and can always take everything out (/api/export).
+//
+// Many families share the site. Each is started from a single-use invitation made by the site owner, and
+// every read and write is tied to the signed-in person's own family.
 
 const COOKIE = 'yl';
 const COOKIE_DAYS = 400;
@@ -14,7 +17,9 @@ const MAX_AUDIO_BYTES = 30 * 1024 * 1024;
 const MAX_TRANSCRIBE_CHARS = 14 * 1024 * 1024; // base64 text sent for transcription
 const WHISPER = '@cf/openai/whisper-large-v3-turbo';
 const BACKUP_HOUR_UTC = 8;
-const CODE_TRIES_PER_HOUR = 8;
+const OWNER_TRIES_PER_HOUR = 8;
+const RECOVER_TRIES_PER_HOUR = 30;
+const INVITE_DAYS = 30;
 
 const TRACKS = {
   childhood: 'Childhood and home',
@@ -75,6 +80,13 @@ async function route(request, env, ctx) {
   const path = url.pathname;
   const method = request.method;
 
+  // One permanent address. Sign-ins, home-screen installs and reminders belong to the address a person
+  // first opened, so on the live site every other address is sent to the real one. Previews have no
+  // CANONICAL_HOST and are left alone.
+  if (env.CANONICAL_HOST && url.hostname !== env.CANONICAL_HOST) {
+    return Response.redirect(`https://${env.CANONICAL_HOST}${path}${url.search}`, 301);
+  }
+
   // Personal link: sets the sign-in cookie and lands on the app.
   if (path.startsWith('/k/') && method === 'GET') {
     const token = decodeURIComponent(path.slice(3));
@@ -88,6 +100,13 @@ async function route(request, env, ctx) {
 
   if (path === '/manifest.webmanifest') return manifest(env, url);
   if (path === '/' && method === 'GET') return appShell(request, env);
+  // Starting a family from an invitation, and the site owner's page, are screens of the same app.
+  if ((path === '/owner' || path.startsWith('/start/')) && method === 'GET') {
+    const res = await env.ASSETS.fetch(new Request(url.origin + '/', request));
+    const out = new Response(res.body, res);
+    out.headers.set('cache-control', 'no-store');
+    return out;
+  }
 
   if (path.startsWith('/audio/') && (method === 'GET' || method === 'HEAD')) {
     const me = await requirePerson(request, env);
@@ -142,23 +161,57 @@ function newToken() {
   return b64url(bytes);
 }
 
-// The setup code is a secret set in the Cloudflare dashboard (SETUP_CODE). It opens first-time setup and
-// lets an organizer back in if they lose their link. With no code set, both stay shut: fail closed.
-async function requireSetupCode(env, given) {
-  if (!env.SETUP_CODE) throw new HttpError(503, 'Setup is locked until a setup code is added in Cloudflare.');
-  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'code_fails'").first();
+// The owner code is a secret set in the Cloudflare dashboard (SETUP_CODE). Only the site owner has it. It
+// makes invitations and shows the overview; it never opens a family's words or recordings.
+// With no code set, the owner's page stays shut: fail closed.
+async function requireOwnerCode(env, given) {
+  if (!env.SETUP_CODE) throw new HttpError(503, 'The owner page is locked until an owner code is added in Cloudflare.');
+  const gate = await throttle(env, 'owner_fails', OWNER_TRIES_PER_HOUR);
+  if (await sameText(env.SETUP_CODE, String(given || ''))) return gate.clear();
+  await gate.fail();
+  throw new HttpError(403, 'That owner code is not right.');
+}
+
+// Counts wrong codes over an hour and refuses once there have been too many.
+async function throttle(env, key, limit) {
+  const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first();
   let fails = { n: 0, since: Date.now() };
   try { if (row) fails = JSON.parse(row.value); } catch {}
   if (Date.now() - fails.since > 3600e3) fails = { n: 0, since: Date.now() };
-  if (fails.n >= CODE_TRIES_PER_HOUR) throw new HttpError(429, 'Too many wrong codes. Please wait an hour and try again.');
-  if (await sameText(env.SETUP_CODE, String(given || ''))) {
-    if (row) await env.DB.prepare("DELETE FROM settings WHERE key = 'code_fails'").run();
-    return;
+  if (fails.n >= limit) throw new HttpError(429, 'Too many wrong codes. Please wait an hour and try again.');
+  return {
+    async fail() {
+      fails.n++;
+      await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .bind(key, JSON.stringify(fails)).run();
+    },
+    async clear() { if (row) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(key).run(); },
+  };
+}
+
+// A family's recovery code: 16 characters with the look-alike ones left out, shown once and stored only as a hash.
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function newRecoveryCode() {
+  let out = '';
+  while (out.length < 16) {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    for (const x of bytes) if (x < 248 && out.length < 16) out += CODE_ALPHABET[x % 31];
   }
-  fails.n++;
-  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('code_fails', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-    .bind(JSON.stringify(fails)).run();
-  throw new HttpError(403, 'That setup code is not right.');
+  return out.match(/.{4}/g).join('-');
+}
+const normalCode = (code) => String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function sha256hex(text) {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return [...d].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+// An invitation is good once, for INVITE_DAYS days.
+async function openInvite(env, code) {
+  if (!/^[A-Za-z0-9_-]{20,60}$/.test(code)) return null;
+  return env.DB.prepare(
+    `SELECT * FROM invites WHERE code = ? AND used_at IS NULL AND created_at > datetime('now', ?)`
+  ).bind(code, `-${INVITE_DAYS} days`).first();
 }
 
 // Compares digests, so the time taken says nothing about how much of the code was right.
@@ -216,34 +269,91 @@ async function manifest(env, url) {
 /* ---------- API ---------- */
 
 async function api(request, env, ctx, url, path, method) {
-  /* first run and organizer recovery: both need the setup code */
+  /* starting a family: by invitation from the site owner */
 
-  if (path === '/api/setup' && method === 'GET') {
-    return json({ needed: (await peopleCount(env)) === 0, locked: !env.SETUP_CODE });
+  let m = path.match(/^\/api\/invites\/([A-Za-z0-9_-]{20,60})$/);
+  if (m && method === 'GET') {
+    return json({ valid: !!(await openInvite(env, m[1])) });
   }
 
-  if (path === '/api/setup' && method === 'POST') {
-    if ((await peopleCount(env)) > 0) throw new HttpError(409, 'This Yesterlore is already set up.');
+  if (path === '/api/families' && method === 'POST') {
     const b = await body(request);
-    await requireSetupCode(env, b.code);
+    const invite = await openInvite(env, String(b.invite || ''));
+    const gone = 'This invitation has already been used or has expired. Please ask for a new one.';
+    if (!invite) throw new HttpError(410, gone);
     const family = clean(b.family, 80);
     const name = clean(b.name, 60);
     if (!family || !name) throw new HttpError(400, 'Please give a family name and your name.');
+    // Claim the invitation first, so two people cannot both use it.
+    const claim = await env.DB.prepare("UPDATE invites SET used_at = datetime('now') WHERE id = ? AND used_at IS NULL").bind(invite.id).run();
+    if (!claim.meta.changes) throw new HttpError(410, gone);
     const token = newToken();
-    const fam = await env.DB.prepare('INSERT INTO families (name) VALUES (?) RETURNING id').bind(family).first();
-    await env.DB.prepare('INSERT INTO people (family_id, name, is_admin, token, tz) VALUES (?, ?, 1, ?, ?)')
-      .bind(fam.id, name, token, validTz(b.tz) || 'America/New_York').run();
+    const recovery = newRecoveryCode();
+    const fam = await env.DB.prepare('INSERT INTO families (name, recovery_hash) VALUES (?, ?) RETURNING id')
+      .bind(family, await sha256hex(normalCode(recovery))).first();
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO people (family_id, name, is_admin, token, tz) VALUES (?, ?, 1, ?, ?)')
+        .bind(fam.id, name, token, validTz(b.tz) || 'America/New_York'),
+      env.DB.prepare('UPDATE invites SET family_id = ? WHERE id = ?').bind(fam.id, invite.id),
+    ]);
     await rememberOrigin(env, url.origin);
-    return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token) });
+    // The recovery code is shown this once. Only its hash is kept.
+    return json({ ok: true, recoveryCode: recovery }, 200, { 'set-cookie': sessionCookie(token) });
   }
 
-  // An organizer who has lost their link signs back in with the setup code.
+  // An organizer who has lost their link signs back in with their family's recovery code.
   if (path === '/api/recover' && method === 'POST') {
     const b = await body(request);
-    await requireSetupCode(env, b.code);
-    const admin = await env.DB.prepare('SELECT token FROM people WHERE is_admin = 1 AND removed_at IS NULL ORDER BY id LIMIT 1').first();
-    if (!admin) throw new HttpError(404, 'This Yesterlore has not been set up yet.');
+    const gate = await throttle(env, 'recover_fails', RECOVER_TRIES_PER_HOUR);
+    const code = normalCode(b.code);
+    const fam = code.length === 16
+      ? await env.DB.prepare('SELECT id FROM families WHERE recovery_hash = ?').bind(await sha256hex(code)).first()
+      : null;
+    const admin = fam && await env.DB.prepare(
+      'SELECT token FROM people WHERE family_id = ? AND is_admin = 1 AND removed_at IS NULL ORDER BY id LIMIT 1'
+    ).bind(fam.id).first();
+    if (!admin) { await gate.fail(); throw new HttpError(403, 'That recovery code is not right.'); }
+    await gate.clear();
     return json({ ok: true }, 200, { 'set-cookie': sessionCookie(admin.token) });
+  }
+
+  /* the site owner: invitations and an overview. Counts and sizes only, never anyone's words. */
+
+  if (path.startsWith('/api/owner/') && method === 'POST') {
+    const b = await body(request);
+    await requireOwnerCode(env, b.code);
+
+    if (path === '/api/owner/overview') {
+      const families = await env.DB.prepare(
+        `SELECT f.id, f.name, f.created_at, f.storage_cap_bytes,
+                (SELECT COUNT(*) FROM people p WHERE p.family_id = f.id AND p.removed_at IS NULL) AS people,
+                (SELECT COUNT(*) FROM answers a WHERE a.family_id = f.id) AS answers,
+                (SELECT COALESCE(SUM(r.audio_bytes), 0) FROM recordings r WHERE r.family_id = f.id) AS bytes
+         FROM families f ORDER BY f.id`
+      ).all();
+      const invites = await env.DB.prepare(
+        `SELECT id, code, note, created_at FROM invites
+         WHERE used_at IS NULL AND created_at > datetime('now', ?) ORDER BY id DESC`
+      ).bind(`-${INVITE_DAYS} days`).all();
+      return json({
+        families: families.results.map((f) => ({ id: f.id, name: f.name, since: f.created_at, people: f.people, answers: f.answers, bytes: f.bytes, capBytes: f.storage_cap_bytes })),
+        invites: invites.results.map((i) => ({ id: i.id, note: i.note, made: i.created_at, link: url.origin + '/start/' + i.code })),
+        inviteDays: INVITE_DAYS,
+      });
+    }
+
+    if (path === '/api/owner/invites') {
+      const code = newToken();
+      await env.DB.prepare('INSERT INTO invites (code, note) VALUES (?, ?)').bind(code, clean(b.note, 80)).run();
+      return json({ ok: true, link: url.origin + '/start/' + code });
+    }
+
+    m = path.match(/^\/api\/owner\/invites\/(\d+)\/revoke$/);
+    if (m) {
+      await env.DB.prepare('DELETE FROM invites WHERE id = ? AND used_at IS NULL').bind(Number(m[1])).run();
+      return json({ ok: true });
+    }
+    throw new HttpError(404, 'Not found.');
   }
 
   const me = await requirePerson(request, env);
@@ -331,6 +441,14 @@ async function api(request, env, ctx, url, path, method) {
     // A phone that never heard our "saved" will send the same take again. It is stored once.
     const already = await env.DB.prepare('SELECT id FROM recordings WHERE take = ? AND person_id = ?').bind(take, me.id).first();
     if (!already) {
+      // Each family has a cap on recording space, so one family cannot use up what all of them share.
+      const space = await env.DB.prepare(
+        `SELECT f.storage_cap_bytes AS cap, (SELECT COALESCE(SUM(audio_bytes), 0) FROM recordings WHERE family_id = f.id) AS used
+         FROM families f WHERE f.id = ?`
+      ).bind(me.family_id).first();
+      if (space.used + len > space.cap) {
+        throw new HttpError(507, "Your family's recording space is full. Ask whoever invited your family to Yesterlore for more room. Nothing already saved is affected.");
+      }
       const key = `f${me.family_id}/p${me.id}/${prompt.day}-${prompt.id}-${take}.${ext}`;
       await env.AUDIO.put(key, request.body, { httpMetadata: { contentType: type } });
       await upsertAnswer(env, me, prompt, { audio_key: key, audio_type: type, audio_bytes: len });
@@ -386,7 +504,7 @@ async function api(request, env, ctx, url, path, method) {
     return json({ answers: rows.results.map((a) => shapeAnswer(a, recs.results)) });
   }
 
-  let m = path.match(/^\/api\/answers\/(\d+)$/);
+  m = path.match(/^\/api\/answers\/(\d+)$/);
   if (m && method === 'PATCH') {
     const b = await body(request);
     const text = clean(b.body, 60000, true);
@@ -467,6 +585,14 @@ async function api(request, env, ctx, url, path, method) {
     return json({ ok: true, link: url.origin + '/k/' + token }, 200, headers);
   }
 
+  // A new recovery code for this family. The old one stops working; the new one is shown this once.
+  if (path === '/api/family/recovery' && method === 'POST') {
+    requireAdmin(me);
+    const recovery = newRecoveryCode();
+    await env.DB.prepare('UPDATE families SET recovery_hash = ? WHERE id = ?').bind(await sha256hex(normalCode(recovery)), me.family_id).run();
+    return json({ ok: true, recoveryCode: recovery });
+  }
+
   // A second organizer means the family is never locked out because one person is unavailable.
   m = path.match(/^\/api\/people\/(\d+)\/organizer$/);
   if (m && method === 'POST') {
@@ -538,10 +664,6 @@ function localNow(tz, at = new Date()) {
   }).formatToParts(at);
   const get = (t) => parts.find((p) => p.type === t).value;
   return { day: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) };
-}
-
-async function peopleCount(env) {
-  return (await env.DB.prepare('SELECT COUNT(*) AS n FROM people').first()).n;
 }
 
 async function touch(env, me, origin) {
@@ -751,12 +873,13 @@ function fileSafe(name) {
 }
 
 // Once a day the whole database is written into the bucket as one dated file, so the words exist in a second
-// place beside the recordings. Sign-in links and signing keys are left out: they can be reissued, and a
-// backup should not be able to sign anyone in.
+// place beside the recordings. Sign-in links, invitation codes, recovery codes and signing keys are left out:
+// they can be reissued, and a backup should not be able to sign anyone in.
 async function writeBackup(env) {
   const day = new Date().toISOString().slice(0, 10);
   const tables = {
-    families: 'SELECT * FROM families',
+    families: 'SELECT id, name, created_at, storage_cap_bytes FROM families',
+    invites: 'SELECT id, note, created_at, used_at, family_id FROM invites',
     people: 'SELECT id, family_id, name, is_admin, tz, notify_hour, last_seen, removed_at, created_at FROM people',
     questions: 'SELECT * FROM questions',
     prompts: 'SELECT * FROM prompts',

@@ -5,7 +5,7 @@
   "name": "yesterlore",
   "main": "src/worker.js",
   "compatibility_date": "2025-09-01",
-  // Keep secrets and variables added in the Cloudflare dashboard (SETUP_CODE) when a new version deploys.
+  // Keep secrets added in the Cloudflare dashboard (SETUP_CODE, the site owner's code) when a new version deploys.
   "keep_vars": true,
   "workers_dev": true,
   "preview_urls": true,
@@ -13,14 +13,16 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/k/*", "/api/*", "/audio/*", "/manifest.webmanifest"]
+    "run_worker_first": ["/", "/k/*", "/start/*", "/owner", "/api/*", "/audio/*", "/manifest.webmanifest"]
   },
   // THE PERMANENT ADDRESS. Home-screen installs, sign-ins and reminders all belong to the address a person
-  // first opened, so relatives must only ever be given this one. Uncomment once the domain is active in Cloudflare.
-  // "routes": [
-  //   { "pattern": "yesterlore.com", "custom_domain": true },
-  //   { "pattern": "www.yesterlore.com", "custom_domain": true }
-  // ],
+  // first opened, so relatives are only ever given this one. The Worker sends every other address here
+  // (www, workers.dev) when CANONICAL_HOST is set. Previews do not get this variable and are left alone.
+  "routes": [
+    { "pattern": "yesterlore.com", "custom_domain": true },
+    { "pattern": "www.yesterlore.com", "custom_domain": true }
+  ],
+  "vars": { "CANONICAL_HOST": "yesterlore.com" },
   "d1_databases": [
     {
       "binding": "DB",
@@ -47,5 +49,5 @@
     "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "yesterlore-test-audio" }],
     "ai": { "binding": "AI" }
   }
-  // Secrets, set in the dashboard and never in this file: SETUP_CODE (production, and separately for Previews).
+  // Secrets, set in the dashboard and never in this file: SETUP_CODE, the site owner's code (production, and separately for Previews).
 }

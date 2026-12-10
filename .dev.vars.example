@@ -1,2 +1,2 @@
 # Copy to .dev.vars for local development. Never commit .dev.vars.
-SETUP_CODE=local-setup-code
+SETUP_CODE=local-owner-code
