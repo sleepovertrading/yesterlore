@@ -1,4 +1,4 @@
 Fonts in this folder are used under the SIL Open Font License 1.1 (https://openfontlicense.org).
 
-Atkinson Hyperlegible: Copyright 2020 Braille Institute of America, Inc.
-Zilla Slab: Copyright 2017 The Mozilla Foundation.
+Instrument Serif: Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif).
+Instrument Sans: Copyright 2022 The Instrument Sans Project Authors (https://github.com/Instrument/instrument-sans).

@@ -834,7 +834,7 @@
   function bookFile(b, family) {
     const chapters = b.chapters.map((c) => `<section><h2>${esc(c.title)}</h2>${chapterHtml(c.body !== undefined ? c.body : c.text, b.sources, true)}</section>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(b.title)}</title>
-<style>body{font:20px/1.65 Georgia,"Times New Roman",serif;max-width:680px;margin:48px auto;padding:0 22px;color:#14213d;background:#fff}h1{font:700 40px/1.1 Rockwell,Georgia,serif;margin:0 0 8px;padding-bottom:10px;border-bottom:4px solid #c8102e}h2{font:700 26px/1.2 Rockwell,Georgia,serif;margin:56px 0 12px}.note{color:#44546a;font:16px/1.5 -apple-system,"Segoe UI",Arial,sans-serif}p{margin:0 0 18px}@media print{body{margin:0;max-width:none}h2{break-after:avoid}}</style></head>
+<style>body{font:19px/1.65 "Iowan Old Style",Georgia,"Times New Roman",serif;max-width:660px;margin:48px auto;padding:0 22px;color:#2b1238;background:#fff}h1{font-size:40px;line-height:1.05;font-weight:600;letter-spacing:-0.04em;margin:0 0 12px}h2{font-size:24px;line-height:1.2;font-weight:600;letter-spacing:-0.03em;margin:48px 0 12px;padding-top:28px;border-top:1px solid #eaeaea}.note{color:#666;font:16px/1.5 -apple-system,"Segoe UI",Arial,sans-serif}p{margin:0 0 18px}@media print{body{margin:0;max-width:none}h2{break-after:avoid}}</style></head>
 <body><h1>${esc(b.title)}</h1><p class="note">Written from ${esc(family)}'s own answers on Yesterlore. Lines in quotation marks are their exact words.</p>${chapters}</body></html>`;
   }
 
@@ -1011,7 +1011,7 @@
       ${a.words ? `<p>${esc(a.words).replace(/\n/g, '<br>')}</p>` : ''}</article>`).join('')}</section>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(data.family)} · Yesterlore</title>
-<style>body{font:19px/1.6 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#14213d;background:#fff}h1{font-family:Rockwell,Georgia,serif;display:inline-block;border-bottom:4px solid #c8102e;padding-bottom:4px}h2{font-family:Rockwell,Georgia,serif;margin-top:56px}h3{font:600 23px/1.25 Rockwell,Georgia,serif;margin:4px 0 10px;padding-bottom:8px;border-bottom:2px solid #c8102e}article{margin:36px 0}.meta{color:#44546a;font-size:16px;margin:0}audio{width:100%;margin:8px 0}</style></head>
+<style>body{font:19px/1.6 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#2b1238;background:#fff}h1{font-size:38px;font-weight:600;letter-spacing:-0.04em;margin-bottom:6px}h2{font-size:26px;font-weight:600;letter-spacing:-0.03em;margin-top:56px}h3{font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-0.03em;margin:4px 0 10px}article{margin:0;padding:30px 0;border-top:1px solid #eaeaea}.meta{color:#666;font-size:16px;margin:0}audio{width:100%;margin:8px 0}</style></head>
 <body><h1>${esc(data.family)}</h1><p class="meta">Saved from Yesterlore on ${esc(new Date(data.exportedAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }))}</p>${body}</body></html>`;
   }
 
