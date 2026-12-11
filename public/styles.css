@@ -1,10 +1,11 @@
-/* Yesterlore. Deep aubergine, warm cream type, and one typeface: Fraunces, a soft old-style serif that reads
-   like a book and still looks like nobody else's app. Blush pink marks what you can press and whose exact
-   words you are reading; coral is recording, and only recording. Sizes stay large for older eyes.
-   Fraunces is served from this site; nothing is fetched from anywhere else. */
+/* Yesterlore. Deep aubergine and warm cream. Headings, questions and quotes are set in Instrument Serif, a
+   tall, narrow display face; everything you read at length or press is in Instrument Sans. Blush pink marks
+   what you can press and whose exact words you are reading; coral is recording, and only recording. Sizes
+   stay large for older eyes. Both typefaces are served from this site; nothing is fetched from anywhere else. */
 
-@font-face { font-family: "Fraunces"; src: url("/fonts/fraunces.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
-@font-face { font-family: "Fraunces"; src: url("/fonts/fraunces-italic.woff2") format("woff2"); font-weight: 100 900; font-style: italic; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url("/fonts/instrument-serif.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url("/fonts/instrument-serif-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Instrument Sans"; src: url("/fonts/instrument-sans.woff2") format("woff2"); font-weight: 400 700; font-style: normal; font-display: swap; }
 
 :root {
   color-scheme: dark;
@@ -21,7 +22,8 @@
   --bar: rgba(43, 18, 56, 0.92);
   --rec: #ff6b6f;                       /* recording, and things gone wrong */
   --good: #8fe0b0;
-  --text: "Fraunces", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  --text: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  --display: "Instrument Serif", "Iowan Old Style", Georgia, "Times New Roman", serif;
   --r: 12px;
 }
 * { box-sizing: border-box; }
@@ -30,7 +32,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 400 19px/1.55 var(--text);
+  font: 400 18px/1.55 var(--text);
   min-height: 100vh;
   min-height: 100dvh;
   -webkit-font-smoothing: antialiased;
@@ -234,3 +236,22 @@ legend { font-weight: 500; font-size: 16px; padding: 0; margin-bottom: 8px; }
 .booktitle, .hello, .question { font-weight: 500; }
 audio { border-radius: 22px; }
 .card .question { margin-bottom: 26px; } .card .question.small { margin-bottom: 14px; }
+
+/* ---- display type: Instrument Serif has one weight and runs narrow, so it is set larger ---- */
+.brand, .hello, .question, .card h2, .card h3, .inset h3, .booktitle, .book h2, .pull p {
+  font-family: var(--display); font-weight: 400; letter-spacing: -0.012em;
+}
+.brand { font-size: 60px; }
+.brand.small { font-size: 28px; letter-spacing: -0.01em; }
+.hello { font-size: 42px; line-height: 1.05; }
+.question { font-size: 36px; line-height: 1.1; }
+.question.small { font-size: 29px; }
+.card h2 { font-size: 28px; }
+.card h3, .inset h3 { font-size: 25px; }
+.about .card h2 { font-size: 27px; }
+.booktitle { font-size: 52px; line-height: 1; }
+.book h2 { font-size: 32px; }
+.pull p { font-style: italic; font-size: 30px; line-height: 1.18; }
+.rowlink strong { font-weight: 600; }
+.lede { font-size: 20px; }
+@media (max-width: 380px) { .question { font-size: 32px; } .hello { font-size: 37px; } .brand { font-size: 52px; } .booktitle { font-size: 44px; } }
