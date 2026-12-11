@@ -1,4 +1,4 @@
 Fonts in this folder are used under the SIL Open Font License 1.1 (https://openfontlicense.org).
 
-Atkinson Hyperlegible: Copyright 2020 Braille Institute of America, Inc.
-Zilla Slab: Copyright 2017 The Mozilla Foundation.
+Newsreader: Copyright 2020 The Newsreader Project Authors (https://github.com/productiontype/Newsreader).
+Figtree: Copyright 2022 The Figtree Project Authors (https://github.com/erikdkennedy/figtree).
