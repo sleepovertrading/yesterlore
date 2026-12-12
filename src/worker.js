@@ -12,6 +12,7 @@
 // every read and write is tied to the signed-in person's own family.
 
 import { together, bookPayload } from './together.js';
+import { BANK } from './question-bank.js';
 
 const COOKIE = 'yl';
 const COOKIE_DAYS = 400;
@@ -33,7 +34,13 @@ const TRACKS = {
   firsts: 'Firsts',
   crossroads: 'Crossroads',
   culture: 'Songs, shows and screens',
+  thread: 'Picking up a thread',
 };
+
+// Follow-up questions are written for one person from their own answers (readAnswer in src/together.js).
+// About one question in three is a follow-up, and never sooner than this many hours after the answer it grew from.
+const FOLLOWUP_SHARE = 0.34;
+const FOLLOWUP_WAIT_HOURS = 12;
 
 // One question a day by default; a person may ask for more, up to this many in a day.
 const MAX_PER_DAY = 15;
@@ -741,10 +748,43 @@ async function rememberOrigin(env, origin) {
 
 // Next question for this person. A question is used up only once it has been answered, so one that was
 // skipped or missed comes round again after the ones never shown. Among equals, the least-seen track wins.
+// Adds any question in src/question-bank.js that the database does not have yet. Checked once each time the
+// Worker starts; each insert skips a text that is already there, so running it twice adds nothing.
+let bankReady = false;
+async function ensureBank(env) {
+  if (bankReady) return;
+  const have = await env.DB.prepare("SELECT COUNT(*) AS n FROM questions WHERE source = 'bank'").first();
+  if (have.n < BANK.length) {
+    const add = env.DB.prepare(
+      "INSERT INTO questions (track, text, source) SELECT ?1, ?2, 'bank' WHERE NOT EXISTS (SELECT 1 FROM questions WHERE text = ?2 AND person_id IS NULL)"
+    );
+    for (let i = 0; i < BANK.length; i += 50) await env.DB.batch(BANK.slice(i, i + 50).map(([track, text]) => add.bind(track, text)));
+  }
+  bankReady = true;
+}
+
 async function pickQuestion(env, personId, exceptId = 0) {
+  await ensureBank(env);
+  // A follow-up written for this person and never yet asked. q.person_id = ?1 is what keeps one family's
+  // details out of another family's questions: never loosen it.
+  const thread = (waitHours) => env.DB.prepare(
+    `SELECT q.id, q.track, q.text FROM questions q
+     WHERE q.active = 1 AND q.person_id = ?1 AND q.id != ?2
+       AND (q.created_at IS NULL OR q.created_at <= datetime('now', ?3))
+       AND q.id NOT IN (SELECT question_id FROM answers WHERE person_id = ?1)
+       AND q.id NOT IN (SELECT question_id FROM passed WHERE person_id = ?1)
+       AND q.id NOT IN (SELECT question_id FROM prompts WHERE person_id = ?1)
+     ORDER BY q.id LIMIT 1`
+  ).bind(personId, exceptId, `-${waitHours} hours`).first();
+  const share = env.FOLLOWUP_SHARE != null ? Number(env.FOLLOWUP_SHARE) : FOLLOWUP_SHARE;
+  if (Math.random() < share) {
+    const mine = await thread(env.FOLLOWUP_WAIT_HOURS != null ? Number(env.FOLLOWUP_WAIT_HOURS) : FOLLOWUP_WAIT_HOURS);
+    if (mine) return mine;
+  }
+  // Otherwise the shared list (person_id IS NULL), from the track this person has been asked least.
   const sql = (usePassed) => `
     SELECT q.id, q.track, q.text FROM questions q
-    WHERE q.active = 1 AND q.id != ?2
+    WHERE q.active = 1 AND q.person_id IS NULL AND q.id != ?2
       AND q.id NOT IN (SELECT question_id FROM answers WHERE person_id = ?1)
       ${usePassed ? '' : 'AND q.id NOT IN (SELECT question_id FROM passed WHERE person_id = ?1)'}
     ORDER BY (SELECT COUNT(*) FROM prompts p WHERE p.person_id = ?1 AND p.question_id = q.id) ASC,
@@ -752,6 +792,11 @@ async function pickQuestion(env, personId, exceptId = 0) {
               WHERE p.person_id = ?1 AND q2.track = q.track) ASC, RANDOM()
     LIMIT 1`;
   const fresh = await env.DB.prepare(sql(false)).bind(personId, exceptId).first();
+  // Asked everything on the shared list at least once? Their own follow-ups come first, with no wait.
+  const asked = fresh && await env.DB.prepare('SELECT 1 AS x FROM prompts WHERE person_id = ? AND question_id = ?').bind(personId, fresh.id).first();
+  if (fresh && !asked) return fresh;
+  const mine = await thread(0);
+  if (mine) return mine;
   if (fresh) return fresh;
   // Everything else has been asked: bring back the ones they swapped away.
   return env.DB.prepare(sql(true)).bind(personId, exceptId).first();

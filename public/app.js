@@ -667,7 +667,7 @@
     ['You can take everything with you',
       'From Settings you can download one file with every answer, every recording, every earlier version and every story book. It opens on any computer without Yesterlore.'],
     ['What helps with the writing',
-      'Two services do specific jobs. A speech-to-text service at Cloudflare writes out your recordings. Claude, made by Anthropic, reads answers to find who they are about and which lines to quote, and writes story books when your organizer asks for one. Your words are sent to them only for those jobs.'],
+      'Two services do specific jobs. A speech-to-text service at Cloudflare writes out your recordings. Claude, made by Anthropic, reads answers to find who they are about and which lines to quote, suggests follow-up questions for the person who gave the answer, and writes story books when your organizer asks for one. Your words are sent to them only for those jobs.'],
     ['Who runs it',
       'Yesterlore is run by one person, not an advertising company. Your stories are never sold and never used for advertising. The page used to look after the site shows how many stories each family has and who its organizers are, not what the stories say.'],
   ];

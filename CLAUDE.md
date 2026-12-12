@@ -22,7 +22,7 @@ families' relatives, some of them elderly, on phones. What they record cannot be
   code (`checkQuotes`, `readAnswer` in `src/together.js`). Never rely on the model for it, and never loosen it.
 - Story books and quotes never change an answer. They are new rows beside the originals.
 - Family words go to two outside services only: Cloudflare Workers AI (writing out recordings) and the Anthropic
-  API (reading answers, writing books). Adding another needs Guido's go and a line on `/about`.
+  API (reading answers, suggesting follow-up questions, writing books). Adding another needs Guido's go and a line on `/about`.
 
 ## Families are separate
 - Every read and write is tied to the signed-in person's `family_id`. Any new query that touches people, answers,
@@ -34,6 +34,9 @@ families' relatives, some of them elderly, on phones. What they record cannot be
   stops working, and every use is written to `owner_actions` and shown to that family's organizers in Settings.
   `/about` says so. Never add any other way for the owner code to read or sign in to a family, never extend the
   reset to non-organizers, and never make a reset that leaves no record.
+- A follow-up question is written from one person's answer and belongs to that person (`questions.person_id`).
+  `pickQuestion` offers it to nobody else. Any new query over `questions` must keep shared questions
+  (`person_id IS NULL`) and personal ones apart.
 - Starting a family is by single-use invitation. Do not add open sign-up without Guido asking for it; it needs
   a privacy page, terms, abuse protection and a deletion path first.
 
@@ -50,6 +53,9 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - Database changes are new numbered files in `migrations/`, applied to the test database first and to the real
   one only with Guido's go, through the Cloudflare connector. Never edit a migration that has been applied.
   Migrations only add; they never drop or rewrite a column that holds people's words.
+- The shared question list beyond the first 112 lives in `src/question-bank.js`; the Worker adds new lines to
+  the database itself (`ensureBank`). Add lines there; never edit or remove one. Retire a question with
+  `active = 0` in a new migration.
 - Docs-only changes need no deploy decision but still go through a branch.
 
 ## Safety
