@@ -242,14 +242,25 @@
 
   function renderSignedOut() {
     const bad = new URLSearchParams(location.search).get('link') === 'bad';
+    let remembered = '';
+    try { remembered = localStorage.getItem('yl-family-code') || ''; } catch (e) {}
     app.innerHTML = `<main class="page narrow">${brandHead}
-      <form id="paste" class="card">
-        <h2>${bad ? 'That link did not work' : 'Open your personal link'}</h2>
-        <p>${bad ? 'It may have been replaced. Ask your family organizer for a new one, or paste it here.' : 'Your family organizer sent you a private link. Tap it, or paste it here.'}</p>
-        <label>Your link<input name="link" required inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://…/k/…"></label>
-        <button class="btn primary" type="submit">Sign in</button>
-        <p class="error" id="paste-error" role="alert"></p>
-      </form>
+      <section class="card" id="signin">
+        <form id="fam">
+          <h2>Sign in</h2>
+          <p>Enter your family's code, then tap your name. Your family organizer can tell you the code.</p>
+          <label>Family code<input name="code" required value="${esc(remembered)}" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="maple-river-4827"></label>
+          <button class="btn primary" type="submit">Continue</button>
+          <p class="error" id="fam-error" role="alert"></p>
+        </form>
+      </section>
+      <details class="card quiet" ${bad ? 'open' : ''}><summary>I have a private link</summary>
+        <form id="paste">
+          <p>${bad ? 'That link did not work. It may have been replaced. Sign in with your family code above, or paste a newer link here.' : 'If your organizer sent you a private link, tap it, or paste it here.'}</p>
+          <label>Your link<input name="link" required inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://…/k/…"></label>
+          <button class="btn" type="submit">Sign in with my link</button>
+          <p class="error" id="paste-error" role="alert"></p>
+        </form></details>
       <details class="card quiet"><summary>I am an organizer and lost my link</summary>
         <form id="recover">
           <p>Enter the recovery code you saved when you started your family.</p>
@@ -259,6 +270,47 @@
         </form></details>
       <p class="muted foot">New families join Yesterlore by invitation.</p>
       <p class="foot">${promiseLink}</p></main>`;
+    const box = document.getElementById('signin');
+    let code = '';
+    const enter = async (personId, password) => {
+      await api('/api/signin', { method: 'POST', json: { code, personId, password } });
+      try { localStorage.setItem('yl-family-code', code); } catch (e) {}
+      location.href = '/';
+    };
+    // Step two: the names in that family. Step three, only for someone with a password: the password.
+    const showNames = (out) => {
+      box.innerHTML = `<h2>${esc(out.family)}</h2><p>Who are you? Tap your name.</p>
+        <ul class="people who">${out.people.map((p) => `<li><button class="rowlink" data-who="${p.id}" data-lock="${p.lock}" data-name="${esc(p.name)}" ${p.lock === 'link' ? 'disabled' : ''}>
+          <strong>${esc(p.name)}</strong>${p.lock === 'link' ? '<span class="muted">Organizer: open your private link once, then choose a password in Settings.</span>' : p.lock === 'password' ? '<span class="muted">Has a password</span>' : ''}</button></li>`).join('')}</ul>
+        <p class="error" id="who-error" role="alert"></p>
+        <button class="link" id="other-family">Use a different family code</button>`;
+      document.getElementById('other-family').addEventListener('click', renderSignedOut);
+      box.querySelectorAll('[data-who]').forEach((btn) => btn.addEventListener('click', async () => {
+        if (btn.dataset.lock === 'password') return showPassword(out, Number(btn.dataset.who), btn.dataset.name);
+        try { await enter(Number(btn.dataset.who)); } catch (err) { document.getElementById('who-error').textContent = err.message; }
+      }));
+    };
+    const showPassword = (out, id, name) => {
+      box.innerHTML = `<form id="pw-in"><h2>Hello, ${esc(name)}</h2>
+        <input type="text" name="username" autocomplete="username" value="${esc(name + ' (' + out.family + ')')}" hidden>
+        <label>Your password<input name="password" type="password" required autocomplete="current-password"></label>
+        <button class="btn primary" type="submit">Sign in</button>
+        <p class="error" id="pw-error" role="alert"></p>
+        <p class="muted tip">Forgot it? An organizer in your family can clear it in Settings, and then you only tap your name.</p>
+        <button class="link" type="button" id="not-me">I am someone else</button></form>`;
+      document.getElementById('not-me').addEventListener('click', () => showNames(out));
+      document.getElementById('pw-in').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try { await enter(id, String(new FormData(e.target).get('password'))); } catch (err) { document.getElementById('pw-error').textContent = err.message; }
+      });
+      box.querySelector('input[name=password]').focus();
+    };
+    document.getElementById('fam').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      code = String(new FormData(e.target).get('code') || '').trim();
+      try { showNames(await api('/api/signin/names', { method: 'POST', json: { code } })); }
+      catch (err) { document.getElementById('fam-error').textContent = err.message; }
+    });
     document.getElementById('paste').addEventListener('submit', (e) => {
       e.preventDefault();
       const raw = String(new FormData(e.target).get('link') || '').trim();
@@ -427,6 +479,7 @@
       ['It all comes together', `Everyone's answers gather under Family: every story told by or about each person, direct quotes in their exact words, and story books written from what ${me.family} has said.`],
       ['Only your family', `Only the people in ${me.family} can read or hear these stories. They are never sold and never used for advertising.`],
       ['Keep it close', 'Add Yesterlore to your home screen and turn on the daily reminder in Settings, so the question finds you.'],
+      ['On another phone or computer', "Go to yesterlore.com, enter your family's code and tap your name. The code is in Settings."],
     ];
     if (me.isAdmin) parts.push(['You are an organizer', 'In Settings you can add relatives and send each one their own private link, write story books, and download a copy of everything.']);
     return `<main class="page narrow about">
@@ -531,7 +584,9 @@
         ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><button class="link" data-act="skip">${p.extra ? 'No more today' : 'Skip today'}</button></p>`}
       </section>${answered && !unsaved && t.canMore && rec.phase === 'idle' ? `<section class="card quiet"><h3>Feel like telling more?</h3>
         <p class="muted">One a day is plenty, but you can answer another whenever the mood takes you.</p>
-        <button class="btn" data-act="more">Give me another question</button></section>` : ''}${reminderCard()}`;
+        <button class="btn" data-act="more">Give me another question</button></section>` : ''}${state.me.isAdmin && !state.me.hasPassword ? `<section class="card quiet"><h3>Sign in on your other devices</h3>
+        <p class="muted">Choose a password, and you can get in from any phone or computer with your family code.</p>
+        <button class="btn" data-act="to-settings">Choose a password</button></section>` : ''}${reminderCard()}`;
   }
 
   function reminderCard() {
@@ -715,7 +770,7 @@
     ['Nothing is thrown away',
       'Yesterlore has no delete button for stories or recordings. If someone leaves the family\'s Yesterlore, their link stops working and everything they told stays.'],
     ['Only your family can read and hear your stories',
-      'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with a private link of your own.'],
+      'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with your family\'s code and your name, or with a private link of your own. Anyone can add a password so that only they can sign in under their name, and organizers always have one. Within a family, a relative who knows the family code could sign in under the name of someone who has not added a password.'],
     ['If an organizer is locked out',
       'Organizers make new links for their own family, and the family\'s recovery code signs an organizer back in. If an organizer loses both, the person who runs Yesterlore can make that organizer a new link when they ask. The old link stops working, and the family\'s organizers see a dated note in Settings every time this happens. This is the one way the person who runs the site could open a family\'s Yesterlore, and it is never done without being asked.'],
     ['You can take everything with you',
@@ -976,6 +1031,7 @@
               <div class="row">
                 <button class="btn small" data-act="share" data-id="${p.id}">Send link</button>
                 <button class="link" data-act="relink" data-id="${p.id}">New link</button>
+                ${p.hasPassword && !p.you ? `<button class="link" data-act="clear-pw" data-id="${p.id}">Clear password</button>` : ''}
                 ${p.you ? '' : `<button class="link" data-act="organizer" data-id="${p.id}">${p.isAdmin ? 'Remove as organizer' : 'Make organizer'}</button>
                 <button class="link danger" data-act="remove" data-id="${p.id}">Remove</button>`}
               </div>
@@ -997,6 +1053,23 @@
           <label>Your name<input name="name" value="${esc(me.name)}" required maxlength="60" autocomplete="given-name"></label>
           <label>Daily question arrives at<select name="hour">${hours}</select></label>
           <button class="btn primary" type="submit">Save</button>
+        </form></section>
+      <section class="card"><h2>Signing in on another device</h2>
+        <p>On any phone or computer, go to yesterlore.com, enter your family's code and tap your name.</p>
+        <p class="code">${esc(me.familyCode || '')}</p>
+        <div class="row">
+          <button class="btn small" data-act="share-code">Send the code</button>
+          ${me.isAdmin ? '<button class="link" data-act="new-code">Change the code</button>' : ''}
+        </div>
+        <form id="set-password" class="inset">
+          <h3>${me.hasPassword ? 'Your password' : me.isAdmin ? 'Choose your password' : 'Add a password (optional)'}</h3>
+          <p class="${me.isAdmin && !me.hasPassword ? 'error' : 'muted'}">${me.hasPassword ? 'After you tap your name, Yesterlore asks for this password.'
+            : me.isAdmin ? 'Organizers need a password to sign in with the family code, because you can change the family and download everything. Until you choose one, only your private link works.'
+            : 'Without one, anyone who has your family code can tap your name. With one, only you can.'}</p>
+          <input type="text" name="username" autocomplete="username" value="${esc(me.name + ' (' + me.family + ')')}" hidden>
+          <label>${me.hasPassword ? 'New password' : 'Password'}<input name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters"></label>
+          <div class="row"><button class="btn primary" type="submit">${me.hasPassword ? 'Change password' : 'Save password'}</button>
+            ${me.hasPassword && !me.isAdmin ? '<button class="link danger" type="button" data-act="drop-password">Remove my password</button>' : ''}</div>
         </form></section>
       <section class="card"><h2>Daily reminder</h2>${reminders}</section>
       <section class="card"><h2>Keep a copy</h2>
@@ -1241,6 +1314,16 @@
         if (state.fview.kind === 'person') await openPerson(state.fview.id, true);
         return render();
       }
+      if (act === 'share-code') return shareText(
+        `To open our family's Yesterlore on any phone or computer, go to yesterlore.com, enter our family code ${state.me.familyCode}, and tap your name.`,
+        'Copied. Paste it into a message.');
+      if (act === 'new-code') {
+        if (!window.confirm('Change the family code? The old code stops working. Nobody already signed in is affected, but tell the family the new one.')) return;
+        state.me.familyCode = (await api('/api/family/access-code', { method: 'POST', json: {} })).accessCode;
+        return flash('Your family has a new code.');
+      }
+      if (act === 'drop-password') { await api('/api/me/password', { method: 'POST', json: { remove: true } }); state.me.hasPassword = false; return flash('Your password was removed.'); }
+      if (act === 'to-settings') { state.tab = 'settings'; render(); return window.scrollTo(0, 0); }
       if (act === 'new-recovery') {
         if (!window.confirm("Make a new recovery code for your family? The old code will stop working.")) return;
         state.recovery = (await api('/api/family/recovery', { method: 'POST', json: {} })).recoveryCode;
@@ -1261,6 +1344,11 @@
       }
       const person = state.people && state.people.find((p) => p.id === id);
       if (act === 'share' && person) return shareLink(person);
+      if (act === 'clear-pw' && person) {
+        if (!window.confirm(`Clear ${person.name}'s password? They will sign in by tapping their name until they choose a new one.`)) return;
+        await api('/api/people/' + id + '/password/clear', { method: 'POST', json: {} });
+        state.people = null; return flash(`${person.name}'s password was cleared.`);
+      }
       if (act === 'relink' && person) {
         if (!window.confirm(`Make a new link for ${person.name}? Their old link will stop working, and they will need the new one to sign in again.`)) return;
         const r = await api('/api/people/' + id + '/relink', { method: 'POST', json: {} });
@@ -1335,6 +1423,14 @@
         const out = await api('/api/books', { method: 'POST', json: { length: f.get('length'), audience, theme: f.get('theme'), subjectId: Number(f.get('subject')) || undefined } });
         await writeBook(out.id, out.title);
       } catch (err) { state.bookWork = { id: 0, title: 'That did not work', written: 0, chapters: 0, error: err.message }; render(); }
+    }
+    if (e.target.id === 'set-password') {
+      e.preventDefault();
+      try {
+        await api('/api/me/password', { method: 'POST', json: { password: String(new FormData(e.target).get('password')) } });
+        state.me.hasPassword = true; flash('Password saved. Use it with your family code on any device.');
+      } catch (err) { flash(err.message); }
+      return;
     }
     if (e.target.id === 'add-person') {
       e.preventDefault();

@@ -63,8 +63,11 @@ families' relatives, some of them elderly, on phones. What they record cannot be
   can be made. Do not add a fallback that opens it.
 - No secrets in `wrangler.jsonc` or anywhere in the repo. `SETUP_CODE` and `ANTHROPIC_API_KEY` live in the Cloudflare dashboard.
   Do not print personal links, invitation links, recovery codes or the owner code in chat.
-- Personal links, invitation codes and recovery codes are keys. Never log them, and keep them out of the daily backup.
-  Recovery codes are stored only as hashes.
+- Personal links, invitation codes, recovery codes and family access codes are keys. Never log them, never print
+  them in chat, and keep them out of the daily backup. Recovery codes are stored only as hashes, and passwords
+  only as salted PBKDF2 hashes (`people.pass_hash`).
+- The family code gets a relative to their family's list of names. Organizers cannot sign in that way without a
+  password; do not relax that. Wrong codes are counted per address and wrong passwords per person.
 - `/audio/*` checks the signed-in person's family on every request. Keep it that way.
 - The site's address is permanent once relatives have it: installs, sign-ins and reminders are tied to it.
   Do not change the production domain.

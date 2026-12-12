@@ -259,3 +259,9 @@ audio { border-radius: 22px; }
 .about .btn.primary { margin: 26px 0 8px; }
 .foot .link[data-act] { font-family: var(--text); }
 .card .saved, .card .error { margin: 0 0 10px; }
+.inset { margin-top: 26px; padding-top: 22px; border-top: 1px solid var(--line); }
+.rowlink:disabled { cursor: default; opacity: 0.75; }
+.rowlink:disabled::after { display: none; }
+.rowlink .muted { display: block; font-size: 15px; }
+#signin .people.who { margin-bottom: 8px; }
+[hidden] { display: none !important; }

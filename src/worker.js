@@ -155,7 +155,7 @@ function readCookie(request) {
 async function personByToken(env, token) {
   if (!token || token.length < 20 || token.length > 100) return null;
   return env.DB.prepare(
-    `SELECT p.*, f.name AS family_name FROM people p JOIN families f ON f.id = p.family_id
+    `SELECT p.*, f.name AS family_name, f.access_code AS family_code FROM people p JOIN families f ON f.id = p.family_id
      WHERE p.token = ? AND p.removed_at IS NULL`
   ).bind(token).first();
 }
@@ -220,6 +220,59 @@ function newRecoveryCode() {
   return out.match(/.{4}/g).join('-');
 }
 const normalCode = (code) => String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// A family's access code: two plain words and four digits, easy to read out over the phone ("maple-river-4827").
+// It gets a relative to the list of names in their family. It is a shared key, so organizers also need a password.
+const CODE_WORDS = ('apple amber anchor april arrow autumn bakery banjo basil beach berry birch bloom bonnet branch bread bridge brook butter cabin candle canyon cedar chapel cherry chimney cider clover cobble copper coral cotton cradle creek daisy dawn denim dove ember fable feather fennel fern fiddle field garden ginger glade gravel grove harbor harvest hazel hearth heron hollow honey island ivory jasmine juniper kettle kite lantern lark laurel lemon lilac linen locket maple marble meadow melon mint mitten morning moss nutmeg oak olive orchard otter paddle parlor pebble pepper pine plum pocket poppy porch prairie quilt rain raven ribbon river robin rose saddle saffron sage sailor shell silver sparrow spruce summer sunday thimble thistle timber tulip valley velvet violet walnut willow window winter wren yarrow').split(' ');
+function newAccessCode() {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  const digits = String(1000 + (((bytes[2] << 8) | bytes[3]) % 9000));
+  return `${CODE_WORDS[bytes[0] % CODE_WORDS.length]}-${CODE_WORDS[bytes[1] % CODE_WORDS.length]}-${digits}`;
+}
+const accessKey = (code) => String(code || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
+
+// Gives a family its access code if it has none yet, and returns it. Retries on the rare clash with another family.
+async function ensureAccessCode(env, familyId, replace = false) {
+  const fam = await env.DB.prepare('SELECT access_code FROM families WHERE id = ?').bind(familyId).first();
+  if (fam && fam.access_code && !replace) return fam.access_code;
+  for (let i = 0; i < 6; i++) {
+    const code = newAccessCode();
+    try {
+      await env.DB.prepare('UPDATE families SET access_code = ?, access_key = ? WHERE id = ?').bind(code, accessKey(code), familyId).run();
+      return code;
+    } catch (err) { /* another family has that code: try another */ }
+  }
+  throw new HttpError(500, 'We could not make a family code just now. Please try again.');
+}
+
+// Passwords are kept only as a salted PBKDF2 hash: "pbkdf2$<rounds>$<salt>$<hash>".
+const PASS_ROUNDS = 100000;
+const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+const unb64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+async function pbkdf2(password, salt, rounds) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: rounds }, key, 256));
+}
+async function hashPassword(password) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  return `pbkdf2$${PASS_ROUNDS}$${b64(salt)}$${b64(await pbkdf2(password, salt, PASS_ROUNDS))}`;
+}
+async function checkPassword(password, stored) {
+  const [kind, rounds, salt, hash] = String(stored || '').split('$');
+  if (kind !== 'pbkdf2' || !hash) return false;
+  const got = b64(await pbkdf2(String(password || ''), unb64(salt), Number(rounds)));
+  let diff = got.length ^ hash.length;
+  for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ hash.charCodeAt(i % hash.length);
+  return diff === 0;
+}
+function goodPassword(password) {
+  const p = String(password || '');
+  if (p.length < 8) throw new HttpError(400, 'Please choose a password of at least 8 characters.');
+  if (p.length > 200) throw new HttpError(400, 'That password is too long.');
+  return p;
+}
+
 async function sha256hex(text) {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
   return [...d].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -321,6 +374,37 @@ async function api(request, env, ctx, url, path, method) {
   }
 
   // An organizer who has lost their link signs back in with their family's recovery code.
+  /* signing in from any device: the family's code, then your name, then your password if you have one */
+
+  if ((path === '/api/signin/names' || path === '/api/signin') && method === 'POST') {
+    const b = await body(request);
+    // Counted per address, so one person guessing cannot lock everybody out.
+    const gate = await throttle(env, 'fails:signin:' + (request.headers.get('cf-connecting-ip') || 'unknown'), 20);
+    const key = accessKey(b.code);
+    const fam = key.length >= 8 ? await env.DB.prepare('SELECT id, name FROM families WHERE access_key = ?').bind(key).first() : null;
+    if (!fam) { await gate.fail(); throw new HttpError(404, 'We could not find a family with that code. Check it with your family organizer.'); }
+    if (path === '/api/signin/names') {
+      const rows = await env.DB.prepare('SELECT id, name, is_admin, pass_hash FROM people WHERE family_id = ? AND removed_at IS NULL ORDER BY name').bind(fam.id).all();
+      return json({
+        family: fam.name,
+        // lock: none = tap to sign in; password = asks for it; link = an organizer who has not chosen a password yet
+        people: rows.results.map((p) => ({ id: p.id, name: p.name, lock: p.pass_hash ? 'password' : p.is_admin ? 'link' : 'none' })),
+      });
+    }
+    const person = await env.DB.prepare('SELECT id, token, is_admin, pass_hash FROM people WHERE id = ? AND family_id = ? AND removed_at IS NULL')
+      .bind(Number(b.personId), fam.id).first();
+    if (!person) throw new HttpError(404, 'We could not find that person in this family.');
+    if (person.pass_hash) {
+      const tries = await throttle(env, 'fails:password:' + person.id, 10);
+      if (!(await checkPassword(b.password, person.pass_hash))) { await tries.fail(); throw new HttpError(401, 'That password is not right.'); }
+      await tries.clear();
+    } else if (person.is_admin) {
+      throw new HttpError(403, 'Organizers sign in with their private link the first time, then choose a password in Settings.');
+    }
+    await gate.clear();
+    return json({ ok: true }, 200, { 'set-cookie': sessionCookie(person.token) });
+  }
+
   if (path === '/api/recover' && method === 'POST') {
     const b = await body(request);
     const gate = await throttle(env, 'recover_fails', RECOVER_TRIES_PER_HOUR);
@@ -399,7 +483,8 @@ async function api(request, env, ctx, url, path, method) {
       if (!person) throw new HttpError(404, 'We could not find that organizer.');
       const token = newToken();
       await env.DB.batch([
-        env.DB.prepare('UPDATE people SET token = ? WHERE id = ? AND is_admin = 1 AND removed_at IS NULL').bind(token, id),
+        // Their password is cleared too, so they choose a new one after signing in with the new link.
+        env.DB.prepare('UPDATE people SET token = ?, pass_hash = NULL WHERE id = ? AND is_admin = 1 AND removed_at IS NULL').bind(token, id),
         env.DB.prepare("INSERT INTO owner_actions (family_id, person_id, action) VALUES (?, ?, 'reset_link')").bind(person.family_id, id),
       ]);
       return json({ ok: true, name: person.name, link: url.origin + '/k/' + token });
@@ -421,6 +506,8 @@ async function api(request, env, ctx, url, path, method) {
       name: me.name,
       family: me.family_name,
       isAdmin: !!me.is_admin,
+      hasPassword: !!me.pass_hash,
+      familyCode: me.family_code || (await ensureAccessCode(env, me.family_id)),
       tz: me.tz,
       notifyHour: me.notify_hour,
       devices: subs.n,
@@ -619,7 +706,7 @@ async function api(request, env, ctx, url, path, method) {
   if (path === '/api/people' && method === 'GET') {
     requireAdmin(me);
     const rows = await env.DB.prepare(
-      `SELECT p.id, p.name, p.is_admin, p.token, p.last_seen, p.notify_hour,
+      `SELECT p.id, p.name, p.is_admin, p.token, p.last_seen, p.notify_hour, p.pass_hash,
               (SELECT COUNT(*) FROM answers a WHERE a.person_id = p.id) AS answers,
               (SELECT COUNT(*) FROM push_subs s WHERE s.person_id = p.id) AS devices
        FROM people p WHERE p.family_id = ? AND p.removed_at IS NULL ORDER BY p.is_admin DESC, p.name`
@@ -631,8 +718,9 @@ async function api(request, env, ctx, url, path, method) {
     return json({
       people: rows.results.map((p) => ({
         id: p.id, name: p.name, isAdmin: !!p.is_admin, link: url.origin + '/k/' + p.token,
-        lastSeen: p.last_seen, answers: p.answers, reminders: p.devices > 0, you: p.id === me.id,
+        lastSeen: p.last_seen, answers: p.answers, reminders: p.devices > 0, you: p.id === me.id, hasPassword: !!p.pass_hash,
       })),
+      accessCode: await ensureAccessCode(env, me.family_id),
       ownerResets: resets.results.map((r) => ({ name: r.name, at: r.created_at })),
     });
   }
@@ -657,6 +745,33 @@ async function api(request, env, ctx, url, path, method) {
     if (!res.meta.changes) throw new HttpError(404, 'We could not find that person.');
     const headers = Number(m[1]) === me.id ? { 'set-cookie': sessionCookie(token) } : {};
     return json({ ok: true, link: url.origin + '/k/' + token }, 200, headers);
+  }
+
+  // Your own password: choose one, change it, or (if you are not an organizer) go back to having none.
+  if (path === '/api/me/password' && method === 'POST') {
+    const b = await body(request);
+    if (b.remove) {
+      if (me.is_admin) throw new HttpError(400, 'Organizers need a password, because they can change the family and download everything.');
+      await env.DB.prepare('UPDATE people SET pass_hash = NULL WHERE id = ?').bind(me.id).run();
+      return json({ ok: true, hasPassword: false });
+    }
+    await env.DB.prepare('UPDATE people SET pass_hash = ? WHERE id = ?').bind(await hashPassword(goodPassword(b.password)), me.id).run();
+    return json({ ok: true, hasPassword: true });
+  }
+
+  // An organizer clears a relative's forgotten password. The relative then signs in by tapping their name.
+  m = path.match(/^\/api\/people\/(\d+)\/password\/clear$/);
+  if (m && method === 'POST') {
+    requireAdmin(me);
+    const res = await env.DB.prepare('UPDATE people SET pass_hash = NULL WHERE id = ? AND family_id = ? AND removed_at IS NULL').bind(Number(m[1]), me.family_id).run();
+    if (!res.meta.changes) throw new HttpError(404, 'We could not find that person.');
+    return json({ ok: true });
+  }
+
+  // A new family code. The old one stops working at once; nobody already signed in is affected.
+  if (path === '/api/family/access-code' && method === 'POST') {
+    requireAdmin(me);
+    return json({ ok: true, accessCode: await ensureAccessCode(env, me.family_id, true) });
   }
 
   // A new recovery code for this family. The old one stops working; the new one is shown this once.
