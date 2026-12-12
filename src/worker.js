@@ -319,7 +319,9 @@ async function api(request, env, ctx, url, path, method) {
     return json({ ok: true }, 200, { 'set-cookie': sessionCookie(admin.token) });
   }
 
-  /* the site owner: invitations and an overview. Counts and sizes only, never anyone's words. */
+  /* the site owner: invitations, an overview, and a new link for a locked-out organizer.
+     Counts, sizes and organizers' names only, never anyone's words. Every reset is recorded in owner_actions
+     and shown to that family's organizers. */
 
   if (path.startsWith('/api/owner/') && method === 'POST') {
     const b = await body(request);
@@ -337,8 +339,14 @@ async function api(request, env, ctx, url, path, method) {
         `SELECT id, code, note, created_at FROM invites
          WHERE used_at IS NULL AND created_at > datetime('now', ?) ORDER BY id DESC`
       ).bind(`-${INVITE_DAYS} days`).all();
+      const organizers = await env.DB.prepare(
+        'SELECT id, family_id, name FROM people WHERE is_admin = 1 AND removed_at IS NULL ORDER BY name'
+      ).all();
       return json({
-        families: families.results.map((f) => ({ id: f.id, name: f.name, since: f.created_at, people: f.people, answers: f.answers, bytes: f.bytes, capBytes: f.storage_cap_bytes })),
+        families: families.results.map((f) => ({
+          id: f.id, name: f.name, since: f.created_at, people: f.people, answers: f.answers, bytes: f.bytes, capBytes: f.storage_cap_bytes,
+          organizers: organizers.results.filter((o) => o.family_id === f.id).map((o) => ({ id: o.id, name: o.name })),
+        })),
         invites: invites.results.map((i) => ({ id: i.id, note: i.note, made: i.created_at, link: url.origin + '/start/' + i.code })),
         inviteDays: INVITE_DAYS,
       });
@@ -354,6 +362,23 @@ async function api(request, env, ctx, url, path, method) {
     if (m) {
       await env.DB.prepare('DELETE FROM invites WHERE id = ? AND used_at IS NULL').bind(Number(m[1])).run();
       return json({ ok: true });
+    }
+    // A new link for an organizer who has lost both their link and the family's recovery code. Organizers only:
+    // once one is back in, they make links for everyone else. The old link stops working, the new one is shown
+    // to the owner this once, and the reset is recorded where the family's organizers will see it.
+    m = path.match(/^\/api\/owner\/people\/(\d+)\/reset$/);
+    if (m) {
+      const id = Number(m[1]);
+      const person = await env.DB.prepare(
+        'SELECT id, family_id, name FROM people WHERE id = ? AND is_admin = 1 AND removed_at IS NULL'
+      ).bind(id).first();
+      if (!person) throw new HttpError(404, 'We could not find that organizer.');
+      const token = newToken();
+      await env.DB.batch([
+        env.DB.prepare('UPDATE people SET token = ? WHERE id = ? AND is_admin = 1 AND removed_at IS NULL').bind(token, id),
+        env.DB.prepare("INSERT INTO owner_actions (family_id, person_id, action) VALUES (?, ?, 'reset_link')").bind(person.family_id, id),
+      ]);
+      return json({ ok: true, name: person.name, link: url.origin + '/k/' + token });
     }
     throw new HttpError(404, 'Not found.');
   }
@@ -561,11 +586,16 @@ async function api(request, env, ctx, url, path, method) {
               (SELECT COUNT(*) FROM push_subs s WHERE s.person_id = p.id) AS devices
        FROM people p WHERE p.family_id = ? AND p.removed_at IS NULL ORDER BY p.is_admin DESC, p.name`
     ).bind(me.family_id).all();
+    const resets = await env.DB.prepare(
+      `SELECT o.created_at, p.name FROM owner_actions o JOIN people p ON p.id = o.person_id
+       WHERE o.family_id = ? AND o.action = 'reset_link' ORDER BY o.id DESC LIMIT 20`
+    ).bind(me.family_id).all();
     return json({
       people: rows.results.map((p) => ({
         id: p.id, name: p.name, isAdmin: !!p.is_admin, link: url.origin + '/k/' + p.token,
         lastSeen: p.last_seen, answers: p.answers, reminders: p.devices > 0, you: p.id === me.id,
       })),
+      ownerResets: resets.results.map((r) => ({ name: r.name, at: r.created_at })),
     });
   }
 
@@ -915,6 +945,7 @@ async function writeBackup(env) {
     passed: 'SELECT * FROM passed',
     answers: 'SELECT * FROM answers',
     recordings: 'SELECT * FROM recordings',
+    owner_actions: 'SELECT * FROM owner_actions',
     answer_revisions: 'SELECT * FROM answer_revisions',
     subjects: 'SELECT * FROM subjects',
     mentions: 'SELECT * FROM mentions',

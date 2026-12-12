@@ -28,8 +28,12 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - Every read and write is tied to the signed-in person's `family_id`. Any new query that touches people, answers,
   recordings, prompts or audio must carry that check. Test a change with two families and confirm neither can
   see, hear, export or change the other's.
-- The owner page (`/owner`, the `SETUP_CODE` secret) shows counts and sizes only. Never add a way for the owner
-  code to read or sign in to a family.
+- The owner page (`/owner`, the `SETUP_CODE` secret) shows counts, sizes and organizers' names only. It has one
+  power over a family, added at Guido's request (2026-12-11): making a new link for an organizer who has lost
+  both their link and the recovery code (`/api/owner/people/:id/reset`). It is for organizers only, the old link
+  stops working, and every use is written to `owner_actions` and shown to that family's organizers in Settings.
+  `/about` says so. Never add any other way for the owner code to read or sign in to a family, never extend the
+  reset to non-organizers, and never make a reset that leaves no record.
 - Starting a family is by single-use invitation. Do not add open sign-up without Guido asking for it; it needs
   a privacy page, terms, abuse protection and a deletion path first.
 

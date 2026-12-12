@@ -335,13 +335,18 @@
           <p class="error" role="alert">${esc(error || '')}</p></form></main>`;
       document.getElementById('owner-in').addEventListener('submit', (e) => { e.preventDefault(); code = String(new FormData(e.target).get('code')); load(); });
     };
+    let fresh = null; // a link just made for an organizer: shown once, gone on the next redraw
     const load = async (notice) => {
       let data;
+      const made = fresh; fresh = null;
       try { data = await api('/api/owner/overview', { method: 'POST', json: { code } }); }
       catch (err) { return ask(err.message); }
       app.innerHTML = `<main class="page">
         <h1 class="hello">Yesterlore families</h1>
         ${notice ? `<p class="saved">${esc(notice)}</p>` : ''}
+        ${made ? `<section class="card quiet"><h2>New link for ${esc(made.name)}</h2>
+          <p>Their old link no longer works. Send this one to ${esc(made.name)} now; it is shown only this once. Their family's organizers will see that you did this.</p>
+          <button class="btn primary" id="send-fresh">Send the new link</button></section>` : ''}
         <section class="card"><h2>Invite a family</h2>
           <p class="muted">Each invitation starts one family and works once, for ${data.inviteDays} days. Send it to the person who will organize that family.</p>
           <form id="invite" class="row add"><label class="grow">Who is it for? (only you see this)<input name="note" maxlength="80" placeholder="The Riveras" autocomplete="off"></label>
@@ -351,9 +356,11 @@
         </section>
         <section class="card"><h2>Families</h2>
           ${data.families.length ? `<ul class="people">${data.families.map((f) => `<li><div><strong>${esc(f.name)}</strong>
-            <span class="muted">${f.people} ${f.people === 1 ? 'person' : 'people'}, ${f.answers} ${f.answers === 1 ? 'answer' : 'answers'}, ${size(f.bytes)} of ${size(f.capBytes)} recording space</span></div></li>`).join('')}</ul>`
+            <span class="muted">${f.people} ${f.people === 1 ? 'person' : 'people'}, ${f.answers} ${f.answers === 1 ? 'answer' : 'answers'}, ${size(f.bytes)} of ${size(f.capBytes)} recording space</span></div>
+            ${f.organizers.map((o) => `<div class="row"><span>${esc(o.name)}, organizer</span><button class="link" data-reset="${o.id}" data-name="${esc(o.name)}" data-family="${esc(f.name)}">Make a new link</button></div>`).join('')}</li>`).join('')}</ul>`
             : '<p class="muted">No families yet. Make an invitation above, and use the first one yourself.</p>'}
-          <p class="muted tip">This page shows counts and sizes only. A family's words and recordings are visible only to that family.</p>
+          <p class="muted tip">This page shows counts, sizes and organizers' names only. A family's words and recordings are visible only to that family.</p>
+          <p class="muted tip">Make a new link only when an organizer asks because they have lost both their link and their family's recovery code. Check it is really them first. Their family sees a dated note each time.</p>
         </section></main>`;
       document.getElementById('invite').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -363,6 +370,13 @@
       app.querySelectorAll('[data-share]').forEach((btn) => btn.addEventListener('click', () => shareText(
         `You are invited to start your family's Yesterlore: one question a day, answered by voice or typing, building toward a family memoir. Open this link to begin (it works once): ${btn.dataset.share}`,
         'Copied. Paste it into a message.')));
+      if (made) document.getElementById('send-fresh').addEventListener('click', () => shareText(
+        `Here is your new private link to your family's Yesterlore. Your old link no longer works. Open this one on your phone to sign in: ${made.link}`,
+        'Copied. Paste it into a message.'));
+      app.querySelectorAll('[data-reset]').forEach((btn) => btn.addEventListener('click', async () => {
+        if (!window.confirm(`Make a new link for ${btn.dataset.name} of ${btn.dataset.family}? Their current link will stop working, and their family will see that the site owner did this.`)) return;
+        try { fresh = await api('/api/owner/people/' + btn.dataset.reset + '/reset', { method: 'POST', json: { code } }); load(); } catch (err) { load(err.message); }
+      }));
       app.querySelectorAll('[data-revoke]').forEach((btn) => btn.addEventListener('click', async () => {
         if (!window.confirm('Cancel this invitation? The link will stop working.')) return;
         try { await api('/api/owner/invites/' + btn.dataset.revoke + '/revoke', { method: 'POST', json: { code } }); load('Invitation cancelled.'); } catch (err) { load(err.message); }
@@ -645,13 +659,15 @@
     ['Nothing is thrown away',
       'Yesterlore has no delete button for stories or recordings. If someone leaves the family\'s Yesterlore, their link stops working and everything they told stays.'],
     ['Only your family can read and hear your stories',
-      'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with a private link that belongs to you alone.'],
+      'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with a private link of your own.'],
+    ['If an organizer is locked out',
+      'Organizers make new links for their own family, and the family\'s recovery code signs an organizer back in. If an organizer loses both, the person who runs Yesterlore can make that organizer a new link when they ask. The old link stops working, and the family\'s organizers see a dated note in Settings every time this happens. This is the one way the person who runs the site could open a family\'s Yesterlore, and it is never done without being asked.'],
     ['You can take everything with you',
       'From Settings you can download one file with every answer, every recording, every earlier version and every story book. It opens on any computer without Yesterlore.'],
     ['What helps with the writing',
       'Two services do specific jobs. A speech-to-text service at Cloudflare writes out your recordings. Claude, made by Anthropic, reads answers to find who they are about and which lines to quote, and writes story books when your organizer asks for one. Your words are sent to them only for those jobs.'],
     ['Who runs it',
-      'Yesterlore is run by one person, not an advertising company. Your stories are never sold and never used for advertising. The page used to look after the site shows how many stories each family has, not what they say.'],
+      'Yesterlore is run by one person, not an advertising company. Your stories are never sold and never used for advertising. The page used to look after the site shows how many stories each family has and who its organizers are, not what the stories say.'],
   ];
 
   function renderAbout() {
@@ -913,7 +929,9 @@
             <button class="btn primary" type="submit">Add</button>
           </form>
           <p class="muted tip">A second organizer can send links and download backups if you are not around. If you ever lose your own link, your family's recovery code signs you back in.</p>
-          <button class="link" data-act="new-recovery">Make a new recovery code</button></section>`;
+          <button class="link" data-act="new-recovery">Make a new recovery code</button>
+          ${(state.ownerResets || []).length ? `<p class="muted tip">New links made by the person who runs Yesterlore, at an organizer's request:</p>
+            <ul class="steps muted">${state.ownerResets.map((r) => `<li>${esc(r.name)}, ${esc(new Date(r.at.replace(' ', 'T') + 'Z').toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }))}</li>`).join('')}</ul>` : ''}</section>`;
       }
     }
     if (state.recovery) return `<h1 class="hello">Settings</h1>${recoveryCard(state.recovery, 'Done')}`;
@@ -936,7 +954,7 @@
   }
 
   async function loadPeople() {
-    try { state.people = (await api('/api/people')).people; } catch (err) { state.people = []; flash(err.message); }
+    try { const got = await api('/api/people'); state.people = got.people; state.ownerResets = got.ownerResets || []; } catch (err) { state.people = []; flash(err.message); }
     if (state.tab === 'settings') render();
   }
 
