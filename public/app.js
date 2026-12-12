@@ -441,7 +441,7 @@
 
     if (p.status === 'skipped') {
       return `${head}<section class="card indexed">${question}
-        <p class="muted">You skipped today. This question will come round again another day.</p>
+        <p class="muted">${p.extra ? 'That is enough for today. This question will come round again another day.' : 'You skipped today. This question will come round again another day.'}</p>
         <button class="btn" data-act="unskip">Answer it after all</button></section>${reminderCard()}`;
     }
 
@@ -474,8 +474,10 @@
         <textarea id="answer" rows="7" placeholder="Take your time. A few sentences is plenty.">${esc(text)}</textarea>
         ${unsaved ? '<p class="muted">Not saved yet. These words are kept on this phone until you save.</p>' : ''}
         <button class="btn primary" data-act="save" ${rec.phase !== 'idle' ? 'disabled' : ''}>${answered ? 'Save changes' : 'Save my answer'}</button>
-        ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><button class="link" data-act="skip">Skip today</button></p>`}
-      </section>${reminderCard()}`;
+        ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><button class="link" data-act="skip">${p.extra ? 'No more today' : 'Skip today'}</button></p>`}
+      </section>${answered && !unsaved && t.canMore && rec.phase === 'idle' ? `<section class="card quiet"><h3>Feel like telling more?</h3>
+        <p class="muted">One a day is plenty, but you can answer another whenever the mood takes you.</p>
+        <button class="btn" data-act="more">Give me another question</button></section>` : ''}${reminderCard()}`;
   }
 
   function reminderCard() {
@@ -1150,6 +1152,7 @@
         drafts.clear(old); state.draft = null;
         return render();
       }
+      if (act === 'more') { keepDraft(); state.today = await api('/api/today/more', { method: 'POST', json: {} }); state.draft = null; render(); window.scrollTo(0, 0); return; }
       if (act === 'skip') { state.today = await api('/api/today/skip', { method: 'POST', json: {} }); return render(); }
       if (act === 'unskip') { state.today = await api('/api/today/skip', { method: 'POST', json: { undo: true } }); return render(); }
       if (act === 'push-on') { await pushOn(); return render(); }

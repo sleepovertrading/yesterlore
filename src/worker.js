@@ -29,7 +29,17 @@ const TRACKS = {
   work: 'Work',
   love: 'Love and friendship',
   places: 'Places lived',
+  senses: 'Sights, sounds and smells',
+  firsts: 'Firsts',
+  crossroads: 'Crossroads',
+  culture: 'Songs, shows and screens',
 };
+
+// One question a day by default; a person may ask for more, up to this many in a day.
+const MAX_PER_DAY = 6;
+// prompts.day is unique per person, so the first question of a day is stored as 'YYYY-MM-DD' and any further
+// ones as 'YYYY-MM-DD.2', '.3' and so on. Everything else (answers.day, file names, dates shown) uses the plain date.
+const dayOf = (d) => String(d).slice(0, 10);
 
 const AUDIO_EXT = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' };
 
@@ -432,9 +442,23 @@ async function api(request, env, ctx, url, path, method) {
     const next = await pickQuestion(env, me.id, prompt.question_id);
     if (!next) throw new HttpError(409, 'That was the last question we have for now.');
     await env.DB.batch([
-      env.DB.prepare('INSERT OR IGNORE INTO passed (person_id, question_id, day) VALUES (?, ?, ?)').bind(me.id, prompt.question_id, prompt.day),
+      env.DB.prepare('INSERT OR IGNORE INTO passed (person_id, question_id, day) VALUES (?, ?, ?)').bind(me.id, prompt.question_id, dayOf(prompt.day)),
       env.DB.prepare("UPDATE prompts SET question_id = ?, status = 'open' WHERE id = ?").bind(next.id, prompt.id),
     ]);
+    return json(await todayPayload(env, me));
+  }
+
+  // Another question today, for someone in the mood to keep going. Only after the current one has an answer.
+  if (path === '/api/today/more' && method === 'POST') {
+    const prompt = await ensurePrompt(env, me);
+    if (!prompt) throw new HttpError(409, 'There are no more questions right now.');
+    if (!(await answerFor(env, prompt.id))) throw new HttpError(409, 'Answer this one first, or ask for a different question.');
+    const day = dayOf(prompt.day);
+    const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM prompts WHERE person_id = ? AND (day = ? OR day LIKE ?)').bind(me.id, day, day + '.%').first();
+    if (n.n >= MAX_PER_DAY) throw new HttpError(409, 'That is a full day of stories. A new question comes tomorrow.');
+    const next = await pickQuestion(env, me.id, prompt.question_id);
+    if (!next) throw new HttpError(409, 'That was the last question we have for now.');
+    await env.DB.prepare('INSERT OR IGNORE INTO prompts (person_id, day, question_id) VALUES (?, ?, ?)').bind(me.id, `${day}.${n.n + 1}`, next.id).run();
     return json(await todayPayload(env, me));
   }
 
@@ -480,7 +504,7 @@ async function api(request, env, ctx, url, path, method) {
       if (space.used + len > space.cap) {
         throw new HttpError(507, "Your family's recording space is full. Ask whoever invited your family to Yesterlore for more room. Nothing already saved is affected.");
       }
-      const key = `f${me.family_id}/p${me.id}/${prompt.day}-${prompt.id}-${take}.${ext}`;
+      const key = `f${me.family_id}/p${me.id}/${dayOf(prompt.day)}-${prompt.id}-${take}.${ext}`;
       await env.AUDIO.put(key, request.body, { httpMetadata: { contentType: type } });
       await upsertAnswer(env, me, prompt, { audio_key: key, audio_type: type, audio_bytes: len });
       const answer = await answerFor(env, prompt.id);
@@ -735,7 +759,9 @@ async function pickQuestion(env, personId, exceptId = 0) {
 
 async function ensurePrompt(env, me) {
   const { day } = localNow(me.tz);
-  const find = () => env.DB.prepare('SELECT * FROM prompts WHERE person_id = ? AND day = ?').bind(me.id, day).first();
+  // The newest of today's questions: the day's first, or the latest extra one the person asked for.
+  const find = () => env.DB.prepare('SELECT * FROM prompts WHERE person_id = ? AND (day = ? OR day LIKE ?) ORDER BY id DESC LIMIT 1')
+    .bind(me.id, day, day + '.%').first();
   let prompt = await find();
   if (prompt) return prompt;
   const q = await pickQuestion(env, me.id);
@@ -774,7 +800,7 @@ async function upsertAnswer(env, me, prompt, fields) {
       `INSERT INTO answers (prompt_id, person_id, family_id, question_id, day, body, transcript, audio_key, audio_type, audio_bytes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
-      prompt.id, me.id, me.family_id, prompt.question_id, prompt.day,
+      prompt.id, me.id, me.family_id, prompt.question_id, dayOf(prompt.day),
       fields.body || '', fields.transcript ?? null, fields.audio_key ?? null, fields.audio_type ?? null, fields.audio_bytes ?? null
     ).run();
   } else {
@@ -808,9 +834,14 @@ async function promptPayload(env, me, promptId) {
   const q = await env.DB.prepare('SELECT id, track, text FROM questions WHERE id = ?').bind(prompt.question_id).first();
   const a = await env.DB.prepare('SELECT id, day, body, audio_key, updated_at FROM answers WHERE prompt_id = ?').bind(prompt.id).first();
   const recs = a ? (await env.DB.prepare('SELECT id, answer_id, audio_key, created_at FROM recordings WHERE answer_id = ? ORDER BY id DESC').bind(a.id).all()).results : [];
+  // "Another question" is offered only on today's newest question, once it has an answer, up to the daily limit.
+  const day = dayOf(prompt.day);
+  const today = await env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS newest FROM prompts WHERE person_id = ? AND (day = ? OR day LIKE ?)').bind(me.id, day, day + '.%').first();
   return {
-    prompt: { id: prompt.id, day: prompt.day, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track },
+    prompt: { id: prompt.id, day, extra: String(prompt.day).length > 10, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track },
     answer: a ? shapeAnswer({ ...a, question: q.text, track: q.track }, recs) : null,
+    todayCount: today.n,
+    canMore: !!a && today.newest === prompt.id && day === localNow(me.tz).day && today.n < MAX_PER_DAY,
   };
 }
 
