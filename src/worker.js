@@ -36,7 +36,7 @@ const TRACKS = {
 };
 
 // One question a day by default; a person may ask for more, up to this many in a day.
-const MAX_PER_DAY = 6;
+const MAX_PER_DAY = 15;
 // prompts.day is unique per person, so the first question of a day is stored as 'YYYY-MM-DD' and any further
 // ones as 'YYYY-MM-DD.2', '.3' and so on. Everything else (answers.day, file names, dates shown) uses the plain date.
 const dayOf = (d) => String(d).slice(0, 10);
