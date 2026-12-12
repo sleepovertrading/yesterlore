@@ -366,7 +366,14 @@ async function api(request, env, ctx, url, path, method) {
         })),
         invites: invites.results.map((i) => ({ id: i.id, note: i.note, made: i.created_at, link: url.origin + '/start/' + i.code })),
         inviteDays: INVITE_DAYS,
+        backup: await backupStatus(env),
       });
+    }
+
+    // Write today's copy now instead of waiting for the morning, and check the recordings while doing it.
+    if (path === '/api/owner/backup') {
+      await writeBackup(env);
+      return json({ ok: true, backup: await backupStatus(env) });
     }
 
     if (path === '/api/owner/invites') {
@@ -1032,7 +1039,43 @@ async function writeBackup(env) {
   const out = { app: 'Yesterlore', kind: 'database-backup', format: 1, writtenAt: new Date().toISOString(), tables: {} };
   for (const [name, sql] of Object.entries(tables)) out.tables[name] = (await env.DB.prepare(sql).all()).results;
   await env.AUDIO.put(`backups/yesterlore-${day}.json`, JSON.stringify(out), { httpMetadata: { contentType: 'application/json' } });
+  // While we are here, confirm every recording the database knows about is really in the bucket.
+  const check = { at: new Date().toISOString(), ...(await checkRecordings(env)) };
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('backup_check', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(check)).run();
   return day;
+}
+
+// Compares the recordings on record with the files in the bucket. It lists the bucket a thousand at a time
+// instead of asking for each file, so it stays cheap; past 20,000 files it says the check was not complete.
+async function checkRecordings(env) {
+  const want = (await env.DB.prepare('SELECT audio_key FROM recordings').all()).results.map((r) => r.audio_key);
+  const have = new Set();
+  let cursor;
+  let pages = 0;
+  do {
+    const page = await env.AUDIO.list({ prefix: 'f', cursor, limit: 1000 });
+    for (const o of page.objects) have.add(o.key);
+    cursor = page.truncated ? page.cursor : undefined;
+    pages++;
+  } while (cursor && pages < 20);
+  return { recordings: want.length, missing: want.filter((key) => !have.has(key)).length, complete: !cursor };
+}
+
+// What the owner page shows about safekeeping: read from the bucket itself, so it reports what is really there.
+async function backupStatus(env) {
+  const copies = [];
+  let cursor;
+  do {
+    const page = await env.AUDIO.list({ prefix: 'backups/', cursor, limit: 1000 });
+    for (const o of page.objects) copies.push({ key: o.key, bytes: o.size, at: new Date(o.uploaded).toISOString() });
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  copies.sort((a, b) => (a.at < b.at ? 1 : -1));
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'backup_check'").first();
+  let check = null;
+  try { check = row ? JSON.parse(row.value) : null; } catch { check = null; }
+  return { copies: copies.length, latest: copies[0] ? { at: copies[0].at, bytes: copies[0].bytes } : null, check, hourUtc: BACKUP_HOUR_UTC };
 }
 
 /* ---------- phone notifications (Web Push, no outside service) ---------- */

@@ -336,6 +336,25 @@
           <p class="error" role="alert">${esc(error || '')}</p></form></main>`;
       document.getElementById('owner-in').addEventListener('submit', (e) => { e.preventDefault(); code = String(new FormData(e.target).get('code')); load(); });
     };
+    const when = (iso) => new Date(iso).toLocaleString(undefined, { month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const kb = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+    // What is really in the bucket: the newest daily copy of the database, and whether every recording is there.
+    const safekeeping = (b) => {
+      const local = new Date(Date.UTC(2026, 0, 1, b.hourUtc)).toLocaleTimeString(undefined, { hour: 'numeric' });
+      const lines = [];
+      if (!b.latest) lines.push(`<p class="error">No daily copy of the database has been written yet. One is written every day at about ${esc(local)}.</p>`);
+      else {
+        const stale = Date.now() - new Date(b.latest.at).getTime() > 36 * 3600 * 1000;
+        lines.push(`<p class="${stale ? 'error' : 'saved'}">${stale ? 'The newest copy is more than a day old. ' : ''}Last copy of the database: ${esc(when(b.latest.at))}, ${kb(b.latest.bytes)}.</p>`);
+        lines.push(`<p class="muted">${b.copies} daily ${b.copies === 1 ? 'copy' : 'copies'} kept. A new one is written every day at about ${esc(local)}.</p>`);
+      }
+      const c = b.check;
+      if (c) lines.push(c.missing
+        ? `<p class="error">${c.missing} of ${c.recordings} recordings on record are missing from storage (checked ${esc(when(c.at))}). Tell Claude.</p>`
+        : `<p class="${c.complete ? 'saved' : 'muted'}">${c.recordings} ${c.recordings === 1 ? 'recording' : 'recordings'} on record, ${c.complete ? 'every one present in storage' : 'none found missing, though there are too many files to check them all'} (checked ${esc(when(c.at))}).</p>`);
+      else lines.push('<p class="muted">The recordings have not been checked yet. They are checked each time a copy is written.</p>');
+      return lines.join('');
+    };
     let fresh = null; // a link just made for an organizer: shown once, gone on the next redraw
     const load = async (notice) => {
       let data;
@@ -362,7 +381,14 @@
             : '<p class="muted">No families yet. Make an invitation above, and use the first one yourself.</p>'}
           <p class="muted tip">This page shows counts, sizes and organizers' names only. A family's words and recordings are visible only to that family.</p>
           <p class="muted tip">Make a new link only when an organizer asks because they have lost both their link and their family's recovery code. Check it is really them first. Their family sees a dated note each time.</p>
+        </section>
+        <section class="card"><h2>Safekeeping</h2>${safekeeping(data.backup)}
+          <button class="btn" id="copy-now">Make a copy now</button>
         </section></main>`;
+      document.getElementById('copy-now').addEventListener('click', async (e) => {
+        e.target.disabled = true; e.target.textContent = 'Copying…';
+        try { await api('/api/owner/backup', { method: 'POST', json: { code } }); load('A fresh copy of the database was written, and the recordings were checked.'); } catch (err) { load(err.message); }
+      });
       document.getElementById('invite').addEventListener('submit', async (e) => {
         e.preventDefault();
         try { await api('/api/owner/invites', { method: 'POST', json: { code, note: new FormData(e.target).get('note') } }); load('Invitation made. Send it from the list below.'); }
