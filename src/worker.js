@@ -12,6 +12,7 @@
 // every read and write is tied to the signed-in person's own family.
 
 import { together, bookPayload } from './together.js';
+import { BANK } from './question-bank.js';
 
 const COOKIE = 'yl';
 const COOKIE_DAYS = 400;
@@ -29,7 +30,23 @@ const TRACKS = {
   work: 'Work',
   love: 'Love and friendship',
   places: 'Places lived',
+  senses: 'Sights, sounds and smells',
+  firsts: 'Firsts',
+  crossroads: 'Crossroads',
+  culture: 'Songs, shows and screens',
+  thread: 'Picking up a thread',
 };
+
+// Follow-up questions are written for one person from their own answers (readAnswer in src/together.js).
+// About one question in three is a follow-up, and never sooner than this many hours after the answer it grew from.
+const FOLLOWUP_SHARE = 0.34;
+const FOLLOWUP_WAIT_HOURS = 12;
+
+// One question a day by default; a person may ask for more, up to this many in a day.
+const MAX_PER_DAY = 15;
+// prompts.day is unique per person, so the first question of a day is stored as 'YYYY-MM-DD' and any further
+// ones as 'YYYY-MM-DD.2', '.3' and so on. Everything else (answers.day, file names, dates shown) uses the plain date.
+const dayOf = (d) => String(d).slice(0, 10);
 
 const AUDIO_EXT = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' };
 
@@ -432,9 +449,23 @@ async function api(request, env, ctx, url, path, method) {
     const next = await pickQuestion(env, me.id, prompt.question_id);
     if (!next) throw new HttpError(409, 'That was the last question we have for now.');
     await env.DB.batch([
-      env.DB.prepare('INSERT OR IGNORE INTO passed (person_id, question_id, day) VALUES (?, ?, ?)').bind(me.id, prompt.question_id, prompt.day),
+      env.DB.prepare('INSERT OR IGNORE INTO passed (person_id, question_id, day) VALUES (?, ?, ?)').bind(me.id, prompt.question_id, dayOf(prompt.day)),
       env.DB.prepare("UPDATE prompts SET question_id = ?, status = 'open' WHERE id = ?").bind(next.id, prompt.id),
     ]);
+    return json(await todayPayload(env, me));
+  }
+
+  // Another question today, for someone in the mood to keep going. Only after the current one has an answer.
+  if (path === '/api/today/more' && method === 'POST') {
+    const prompt = await ensurePrompt(env, me);
+    if (!prompt) throw new HttpError(409, 'There are no more questions right now.');
+    if (!(await answerFor(env, prompt.id))) throw new HttpError(409, 'Answer this one first, or ask for a different question.');
+    const day = dayOf(prompt.day);
+    const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM prompts WHERE person_id = ? AND (day = ? OR day LIKE ?)').bind(me.id, day, day + '.%').first();
+    if (n.n >= MAX_PER_DAY) throw new HttpError(409, 'That is a full day of stories. A new question comes tomorrow.');
+    const next = await pickQuestion(env, me.id, prompt.question_id);
+    if (!next) throw new HttpError(409, 'That was the last question we have for now.');
+    await env.DB.prepare('INSERT OR IGNORE INTO prompts (person_id, day, question_id) VALUES (?, ?, ?)').bind(me.id, `${day}.${n.n + 1}`, next.id).run();
     return json(await todayPayload(env, me));
   }
 
@@ -480,7 +511,7 @@ async function api(request, env, ctx, url, path, method) {
       if (space.used + len > space.cap) {
         throw new HttpError(507, "Your family's recording space is full. Ask whoever invited your family to Yesterlore for more room. Nothing already saved is affected.");
       }
-      const key = `f${me.family_id}/p${me.id}/${prompt.day}-${prompt.id}-${take}.${ext}`;
+      const key = `f${me.family_id}/p${me.id}/${dayOf(prompt.day)}-${prompt.id}-${take}.${ext}`;
       await env.AUDIO.put(key, request.body, { httpMetadata: { contentType: type } });
       await upsertAnswer(env, me, prompt, { audio_key: key, audio_type: type, audio_bytes: len });
       const answer = await answerFor(env, prompt.id);
@@ -717,10 +748,43 @@ async function rememberOrigin(env, origin) {
 
 // Next question for this person. A question is used up only once it has been answered, so one that was
 // skipped or missed comes round again after the ones never shown. Among equals, the least-seen track wins.
+// Adds any question in src/question-bank.js that the database does not have yet. Checked once each time the
+// Worker starts; each insert skips a text that is already there, so running it twice adds nothing.
+let bankReady = false;
+async function ensureBank(env) {
+  if (bankReady) return;
+  const have = await env.DB.prepare("SELECT COUNT(*) AS n FROM questions WHERE source = 'bank'").first();
+  if (have.n < BANK.length) {
+    const add = env.DB.prepare(
+      "INSERT INTO questions (track, text, source) SELECT ?1, ?2, 'bank' WHERE NOT EXISTS (SELECT 1 FROM questions WHERE text = ?2 AND person_id IS NULL)"
+    );
+    for (let i = 0; i < BANK.length; i += 50) await env.DB.batch(BANK.slice(i, i + 50).map(([track, text]) => add.bind(track, text)));
+  }
+  bankReady = true;
+}
+
 async function pickQuestion(env, personId, exceptId = 0) {
+  await ensureBank(env);
+  // A follow-up written for this person and never yet asked. q.person_id = ?1 is what keeps one family's
+  // details out of another family's questions: never loosen it.
+  const thread = (waitHours) => env.DB.prepare(
+    `SELECT q.id, q.track, q.text FROM questions q
+     WHERE q.active = 1 AND q.person_id = ?1 AND q.id != ?2
+       AND (q.created_at IS NULL OR q.created_at <= datetime('now', ?3))
+       AND q.id NOT IN (SELECT question_id FROM answers WHERE person_id = ?1)
+       AND q.id NOT IN (SELECT question_id FROM passed WHERE person_id = ?1)
+       AND q.id NOT IN (SELECT question_id FROM prompts WHERE person_id = ?1)
+     ORDER BY q.id LIMIT 1`
+  ).bind(personId, exceptId, `-${waitHours} hours`).first();
+  const share = env.FOLLOWUP_SHARE != null ? Number(env.FOLLOWUP_SHARE) : FOLLOWUP_SHARE;
+  if (Math.random() < share) {
+    const mine = await thread(env.FOLLOWUP_WAIT_HOURS != null ? Number(env.FOLLOWUP_WAIT_HOURS) : FOLLOWUP_WAIT_HOURS);
+    if (mine) return mine;
+  }
+  // Otherwise the shared list (person_id IS NULL), from the track this person has been asked least.
   const sql = (usePassed) => `
     SELECT q.id, q.track, q.text FROM questions q
-    WHERE q.active = 1 AND q.id != ?2
+    WHERE q.active = 1 AND q.person_id IS NULL AND q.id != ?2
       AND q.id NOT IN (SELECT question_id FROM answers WHERE person_id = ?1)
       ${usePassed ? '' : 'AND q.id NOT IN (SELECT question_id FROM passed WHERE person_id = ?1)'}
     ORDER BY (SELECT COUNT(*) FROM prompts p WHERE p.person_id = ?1 AND p.question_id = q.id) ASC,
@@ -728,6 +792,11 @@ async function pickQuestion(env, personId, exceptId = 0) {
               WHERE p.person_id = ?1 AND q2.track = q.track) ASC, RANDOM()
     LIMIT 1`;
   const fresh = await env.DB.prepare(sql(false)).bind(personId, exceptId).first();
+  // Asked everything on the shared list at least once? Their own follow-ups come first, with no wait.
+  const asked = fresh && await env.DB.prepare('SELECT 1 AS x FROM prompts WHERE person_id = ? AND question_id = ?').bind(personId, fresh.id).first();
+  if (fresh && !asked) return fresh;
+  const mine = await thread(0);
+  if (mine) return mine;
   if (fresh) return fresh;
   // Everything else has been asked: bring back the ones they swapped away.
   return env.DB.prepare(sql(true)).bind(personId, exceptId).first();
@@ -735,7 +804,9 @@ async function pickQuestion(env, personId, exceptId = 0) {
 
 async function ensurePrompt(env, me) {
   const { day } = localNow(me.tz);
-  const find = () => env.DB.prepare('SELECT * FROM prompts WHERE person_id = ? AND day = ?').bind(me.id, day).first();
+  // The newest of today's questions: the day's first, or the latest extra one the person asked for.
+  const find = () => env.DB.prepare('SELECT * FROM prompts WHERE person_id = ? AND (day = ? OR day LIKE ?) ORDER BY id DESC LIMIT 1')
+    .bind(me.id, day, day + '.%').first();
   let prompt = await find();
   if (prompt) return prompt;
   const q = await pickQuestion(env, me.id);
@@ -774,7 +845,7 @@ async function upsertAnswer(env, me, prompt, fields) {
       `INSERT INTO answers (prompt_id, person_id, family_id, question_id, day, body, transcript, audio_key, audio_type, audio_bytes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
-      prompt.id, me.id, me.family_id, prompt.question_id, prompt.day,
+      prompt.id, me.id, me.family_id, prompt.question_id, dayOf(prompt.day),
       fields.body || '', fields.transcript ?? null, fields.audio_key ?? null, fields.audio_type ?? null, fields.audio_bytes ?? null
     ).run();
   } else {
@@ -808,9 +879,14 @@ async function promptPayload(env, me, promptId) {
   const q = await env.DB.prepare('SELECT id, track, text FROM questions WHERE id = ?').bind(prompt.question_id).first();
   const a = await env.DB.prepare('SELECT id, day, body, audio_key, updated_at FROM answers WHERE prompt_id = ?').bind(prompt.id).first();
   const recs = a ? (await env.DB.prepare('SELECT id, answer_id, audio_key, created_at FROM recordings WHERE answer_id = ? ORDER BY id DESC').bind(a.id).all()).results : [];
+  // "Another question" is offered only on today's newest question, once it has an answer, up to the daily limit.
+  const day = dayOf(prompt.day);
+  const today = await env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS newest FROM prompts WHERE person_id = ? AND (day = ? OR day LIKE ?)').bind(me.id, day, day + '.%').first();
   return {
-    prompt: { id: prompt.id, day: prompt.day, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track },
+    prompt: { id: prompt.id, day, extra: String(prompt.day).length > 10, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track },
     answer: a ? shapeAnswer({ ...a, question: q.text, track: q.track }, recs) : null,
+    todayCount: today.n,
+    canMore: !!a && today.newest === prompt.id && day === localNow(me.tz).day && today.n < MAX_PER_DAY,
   };
 }
 

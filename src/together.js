@@ -423,12 +423,15 @@ async function stories(env, k, familyId, where, args, limit) {
 
 // Reads one answer: who it is about, and one or two lines worth quoting. Quotes are kept only if they
 // appear in the answer word for word.
+// A person never has more than this many follow-ups waiting to be asked.
+const FOLLOWUP_POOL = 30;
+
 async function readAnswer(env, k, familyId, answer) {
   const known = await env.DB.prepare('SELECT id, name, relation, person_id FROM subjects WHERE family_id = ? ORDER BY id').bind(familyId).all();
   const text = await ask(env, k, {
     model: env.READ_MODEL || READ_MODEL,
-    maxTokens: 700,
-    system: `You read one answer from a family member about their life and report two things: which people it is about, and the one or two most vivid sentences in it. Reply with JSON only. Never add anything that is not in the answer.`,
+    maxTokens: 900,
+    system: `You read one answer from a family member about their life and report three things: which people it is about, the one or two most vivid sentences in it, and up to two follow-up questions worth asking them another day. Reply with JSON only. Never put anything in people or quotes that is not in the answer.`,
     user: `${answer.teller} was asked: "${answer.question}"
 
 Their answer:
@@ -440,8 +443,9 @@ People this family already has on record (number, name, note):
 ${known.results.map((s) => `${s.id}. ${s.name}${s.relation ? ` (${s.relation})` : ''}`).join('\n') || '(none yet)'}
 
 Reply with JSON in exactly this shape:
-{"people": [{"id": number from the list above or null, "name": "their name as given, or a description such as ${answer.teller}'s mother when no name is given", "relation": "who they are to ${answer.teller}, in a few words"}], "quotes": ["a sentence copied exactly from the answer"]}
-List only real people the answer is about, not ${answer.teller} themself, and not groups, places or pets. At most 8 people and at most 2 quotes. Quotes must be copied character for character.`,
+{"people": [{"id": number from the list above or null, "name": "their name as given, or a description such as ${answer.teller}'s mother when no name is given", "relation": "who they are to ${answer.teller}, in a few words"}], "quotes": ["a sentence copied exactly from the answer"], "followups": ["a question to ask ${answer.teller} another day"]}
+List only real people the answer is about, not ${answer.teller} themself, and not groups, places or pets. At most 8 people and at most 2 quotes. Quotes must be copied character for character.
+Follow-up questions: at most 2, and none at all if the answer is short or gives you nothing to pick up. Each one takes a single person, place, object or moment that ${answer.teller} named and asks for a memory of it, speaking to them as "you". Be specific and never vague. Keep it personal: ask what they saw, did, said, ate, wore, heard or carried, not what they think about life. Leave room for more than one memory. No yes-or-no questions, nothing they have already told you, no invented names or facts, under 30 words, plain words, ending in a question mark.`,
   });
   const out = safeJson(extractJson(text), { people: [], quotes: [] });
   const stmts = [
@@ -464,6 +468,22 @@ List only real people the answer is about, not ${answer.teller} themself, and no
     const said = flat(q).replace(/^["']+|["']+$/g, '');
     if (said.length >= 12 && said.length <= 400 && source.includes(said)) {
       stmts.push(env.DB.prepare('INSERT INTO quotes (answer_id, family_id, text) VALUES (?, ?, ?)').bind(answer.id, familyId, said));
+    }
+  }
+  // Follow-up questions for this person alone, written once per answer and only while their waiting list is short.
+  const already = await env.DB.prepare('SELECT COUNT(*) AS n FROM questions WHERE from_answer_id = ?').bind(answer.id).first();
+  const waiting = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM questions q WHERE q.person_id = ?1 AND q.active = 1 AND q.id NOT IN (SELECT question_id FROM prompts WHERE person_id = ?1)'
+  ).bind(answer.person_id).first();
+  if (!already.n && waiting.n < FOLLOWUP_POOL) {
+    const asked = new Set([String(answer.question || '').trim().toLowerCase()]);
+    for (const f of (Array.isArray(out.followups) ? out.followups : []).slice(0, 2)) {
+      const text = k.clean(f, 260);
+      if (text.length < 25 || text.length > 240 || !text.endsWith('?') || asked.has(text.toLowerCase())) continue;
+      asked.add(text.toLowerCase());
+      stmts.push(env.DB.prepare(
+        "INSERT INTO questions (track, text, source, person_id, from_answer_id, created_at) VALUES ('thread', ?, 'followup', ?, ?, datetime('now'))"
+      ).bind(text, answer.person_id, answer.id));
     }
   }
   // Stamped with the time the answer had when it was read, so an edit made meanwhile is read again.
