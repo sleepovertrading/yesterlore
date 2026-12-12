@@ -258,3 +258,4 @@ audio { border-radius: 22px; }
 .welcome-hello { margin: 26px 0 0; }
 .about .btn.primary { margin: 26px 0 8px; }
 .foot .link[data-act] { font-family: var(--text); }
+.card .saved, .card .error { margin: 0 0 10px; }
