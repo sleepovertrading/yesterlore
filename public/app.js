@@ -208,6 +208,7 @@
     // Ask the browser not to clear this site's storage under pressure, so waiting recordings stay put.
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
     await Promise.all([loadToday(), checkPush(), countWaiting()]);
+    state.welcome = needsWelcome();
     render();
     flushOutbox();
     flushDrafts();
@@ -385,10 +386,37 @@
     ask();
   }
 
+  /* ---------- welcome: shown the first time someone opens their link on a device, and from Settings ----------
+     It says what Yesterlore is and how stories are kept, so an invitation or a link needs no explaining.
+     Each line here repeats a promise from PROMISES in plain words; keep the two in step. */
+
+  const welcomeKey = () => 'yl-welcomed-' + state.me.id;
+  const needsWelcome = () => { try { return !localStorage.getItem(welcomeKey()); } catch (e) { return false; } };
+
+  function viewWelcome() {
+    const me = state.me;
+    const parts = [
+      ['One question a day', 'Each day brings one question about your life. Answer out loud or by typing. A few sentences is plenty, and you can swap a question or skip it.'],
+      ['Your words, kept as you said them', 'Every recording and everything you write is kept exactly as you gave it. Nothing is trimmed, tidied or thrown away, and you can fix the written words whenever you like.'],
+      ['It all comes together', `Everyone's answers gather under Family: every story told by or about each person, direct quotes in their exact words, and story books written from what ${me.family} has said.`],
+      ['Only your family', `Only the people in ${me.family} can read or hear these stories. They are never sold and never used for advertising.`],
+      ['Keep it close', 'Add Yesterlore to your home screen and turn on the daily reminder in Settings, so the question finds you.'],
+    ];
+    if (me.isAdmin) parts.push(['You are an organizer', 'In Settings you can add relatives and send each one their own private link, write story books, and download a copy of everything.']);
+    return `<main class="page narrow about">
+      <span class="brand">Yesterlore</span>
+      <h1 class="hello welcome-hello">Welcome, ${esc(me.name)}.</h1>
+      <p class="lede">This is where ${esc(me.family)} tells its story, a little each day.</p>
+      ${parts.map(([title, text]) => `<section class="card"><h2>${esc(title)}</h2><p>${esc(text)}</p></section>`).join('')}
+      <button class="btn primary" data-act="welcome-done">See today's question</button>
+      <p class="foot">${promiseLink}</p></main>`;
+  }
+
   /* ---------- main render ---------- */
 
   function render() {
     if (!state.me) return;
+    if (state.welcome) { app.innerHTML = viewWelcome(); return; }
     const keep = captureFocus();
     app.innerHTML = `
       <header class="top">
@@ -950,6 +978,7 @@
         <p class="muted">This link is how you sign in. Use it to open Yesterlore on a new phone.</p>
         <button class="btn" data-act="my-link">Send my link to myself</button></section>
       ${organizer}
+      <p class="foot"><button class="link" data-act="welcome">How Yesterlore works</button></p>
       <p class="foot">${promiseLink}</p>`;
   }
 
@@ -1139,6 +1168,8 @@
     const act = btn.dataset.act;
     const id = Number(btn.dataset.id);
     try {
+      if (act === 'welcome-done') { try { localStorage.setItem(welcomeKey(), '1'); } catch (e2) {} state.welcome = false; state.tab = 'today'; render(); window.scrollTo(0, 0); return; }
+      if (act === 'welcome') { state.welcome = true; render(); window.scrollTo(0, 0); return; }
       if (act === 'record') return startRecording();
       if (act === 'stop') return stopRecording(false);
       if (act === 'cancel-rec') return stopRecording(true);

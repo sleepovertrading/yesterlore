@@ -255,3 +255,6 @@ audio { border-radius: 22px; }
 .rowlink strong { font-weight: 600; }
 .lede { font-size: 20px; }
 @media (max-width: 380px) { .question { font-size: 32px; } .hello { font-size: 37px; } .brand { font-size: 52px; } .booktitle { font-size: 44px; } }
+.welcome-hello { margin: 26px 0 0; }
+.about .btn.primary { margin: 26px 0 8px; }
+.foot .link[data-act] { font-family: var(--text); }
