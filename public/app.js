@@ -196,10 +196,16 @@
     if (location.pathname === '/about') return renderAbout();
     if (location.pathname === '/owner') return renderOwner();
     if (location.pathname.startsWith('/start/')) return renderStart(location.pathname.slice(7));
+    // The family link, /f/<code>: read the code, then take it out of the address bar.
+    let linkCode = '';
+    if (location.pathname.startsWith('/f/')) {
+      try { linkCode = decodeURIComponent(location.pathname.slice(3)); } catch (e) { linkCode = ''; }
+      history.replaceState(null, '', '/');
+    }
     try {
       state.me = await api('/api/me');
     } catch (err) {
-      if (err.status === 401) return renderSignedOut();
+      if (err.status === 401) return renderSignedOut(linkCode);
       app.innerHTML = `<main class="page"><p class="loading">${esc(err.message)} <button class="link" onclick="location.reload()">Try again</button></p></main>`;
       return;
     }
@@ -276,10 +282,12 @@
 
   const brandHead = `<h1 class="brand">Yesterlore</h1><p class="lede">One question a day. Your family story, in your own words.</p>`;
 
-  function renderSignedOut() {
+  function renderSignedOut(linkCode) {
     const bad = new URLSearchParams(location.search).get('link') === 'bad';
     let remembered = '';
     try { remembered = localStorage.getItem('yl-family-code') || ''; } catch (e) {}
+    const known = typeof linkCode === 'string' && linkCode ? linkCode : '';
+    if (known) remembered = known;
     app.innerHTML = `<main class="page narrow">${brandHead}
       <section class="card" id="signin">
         <form id="fam">
@@ -320,7 +328,7 @@
           <strong>${esc(p.name)}</strong>${p.lock === 'link' ? '<span class="muted">Organizer who has not finished setting up. Open your private link, or use "I am an organizer and lost my link" below.</span>' : p.lock === 'password' ? '<span class="muted">Has a password</span>' : ''}</button></li>`).join('')}</ul>
         <p class="error" id="who-error" role="alert"></p>
         <button class="link" id="other-family">Use a different family code</button>`;
-      document.getElementById('other-family').addEventListener('click', renderSignedOut);
+      document.getElementById('other-family').addEventListener('click', () => { try { localStorage.removeItem('yl-family-code'); } catch (e) {} renderSignedOut(); });
       box.querySelectorAll('[data-who]').forEach((btn) => btn.addEventListener('click', async () => {
         if (btn.dataset.lock === 'password') return showPassword(out, Number(btn.dataset.who), btn.dataset.name);
         try { await enter(Number(btn.dataset.who)); } catch (err) { document.getElementById('who-error').textContent = err.message; }
@@ -343,12 +351,17 @@
       });
       box.querySelector('input[name=password]').focus();
     };
-    document.getElementById('fam').addEventListener('submit', async (e) => {
+    const lookUp = async () => {
+      try { showNames(await api('/api/signin/names', { method: 'POST', json: { code } })); }
+      catch (err) { const box = document.getElementById('fam-error'); if (box) box.textContent = err.message; }
+    };
+    document.getElementById('fam').addEventListener('submit', (e) => {
       e.preventDefault();
       code = String(new FormData(e.target).get('code') || '').trim();
-      try { showNames(await api('/api/signin/names', { method: 'POST', json: { code } })); }
-      catch (err) { document.getElementById('fam-error').textContent = err.message; }
+      lookUp();
     });
+    // Came by the family link, or this device has signed in before: go straight to "tap your name".
+    if (remembered && !bad) { code = remembered; lookUp(); }
     document.getElementById('paste').addEventListener('submit', (e) => {
       e.preventDefault();
       const raw = String(new FormData(e.target).get('link') || '').trim();
@@ -529,6 +542,9 @@
       <p class="foot">${promiseLink}</p></main>`;
   }
 
+  // One link for the whole family: it carries the family code, so a relative opens it and taps their name.
+  const familyLink = () => location.origin + '/f/' + encodeURIComponent(state.me.familyCode || '');
+
   /* ---------- organizer setup: the family code and a password, before anything else ---------- */
 
   function viewSetup() {
@@ -538,9 +554,9 @@
       <h1 class="hello welcome-hello">Two things before you start, ${esc(me.name)}.</h1>
       <p class="lede">You are an organizer for ${esc(me.family)}. Do these now and you can get in from any phone or computer.</p>
       <section class="card"><h2>1. Keep your family's code</h2>
-        <p>Everyone in the family signs in with this code. Write it down, or send it to yourself.</p>
+        <p>Everyone in the family signs in with this code. Send yourself the family link, which has the code inside it, or write the code down.</p>
         <p class="code">${esc(me.familyCode || '')}</p>
-        <button class="btn" data-act="share-code">Send the code to myself</button>
+        <button class="btn" data-act="share-code">Send the family link to myself</button>
       </section>
       <section class="card"><h2>2. Choose your password</h2>
         <p class="muted">Organizers need one, because you can add and remove people and download everything.</p>
@@ -560,11 +576,10 @@
       <h1 class="hello welcome-hello">You are set.</h1>
       <p class="lede">From now on, this is how you get in on any device.</p>
       <section class="card"><ol class="steps">
-        <li>Go to <strong>yesterlore.com</strong></li>
-        <li>Enter the family code: <strong>${esc(me.familyCode || '')}</strong></li>
+        <li>Open the family link, or go to <strong>yesterlore.com</strong> and enter the code: <strong>${esc(me.familyCode || '')}</strong></li>
         <li>Tap your name: <strong>${esc(me.name)}</strong></li>
         <li>Enter your password</li></ol>
-        <p class="muted">The rest of the family does the same, and only needs a password if they choose one. The code is always in Settings.</p>
+        <p class="muted">For everyone else it is simpler still: they open the family link and tap their name. Send it to the family from Settings whenever you are ready.</p>
         <button class="btn" data-act="share-steps">Send these steps to myself</button>
       </section>
       <button class="btn primary" data-act="setup-finish">Go to today's question</button></main>`;
@@ -863,7 +878,7 @@
     ['Nothing is thrown away',
       'Yesterlore has no delete button for stories or recordings. If someone leaves the family\'s Yesterlore, their link stops working and everything they told stays.'],
     ['Only your family can read and hear your stories',
-      'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with your family\'s code and your name, or with a private link of your own. Anyone can add a password so that only they can sign in under their name, and organizers always have one. Within a family, a relative who knows the family code could sign in under the name of someone who has not added a password.'],
+      'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with your family\'s code (or the family link, which contains it) and your name, or with a private link of your own. Anyone can add a password so that only they can sign in under their name, and organizers always have one. Within a family, a relative who knows the family code could sign in under the name of someone who has not added a password.'],
     ['Stories recorded for someone else, and photos',
       'A relative can sit with someone and record or type their answers for them. The story is filed under the name of the person who told it, and shows who recorded it. A photo added to a story is kept with it, shown only to your family, and included in your backup. Photos are not sent to any outside service. Taking a photo off a story hides it; like a recording, the file itself is kept.'],
     ['If an organizer is locked out',
@@ -1160,10 +1175,10 @@
           <button class="btn primary" type="submit">Save</button>
         </form></section>
       <section class="card"><h2>Signing in on another device</h2>
-        <p>On any phone or computer, go to yesterlore.com, enter your family's code and tap your name.</p>
+        <p>One link works for the whole family. Send it to everyone: they open it and tap their name. Typing the code at yesterlore.com does the same.</p>
         <p class="code">${esc(me.familyCode || '')}</p>
         <div class="row">
-          <button class="btn small" data-act="share-code">Send the code</button>
+          <button class="btn small" data-act="share-code">Send the family link</button>
           ${me.isAdmin ? '<button class="link" data-act="new-code">Change the code</button>' : ''}
         </div>
         <form id="set-password" class="inset">
@@ -1433,14 +1448,14 @@
         return render();
       }
       if (act === 'share-code') return shareText(
-        `To open our family's Yesterlore on any phone or computer, go to yesterlore.com, enter our family code ${state.me.familyCode}, and tap your name.`,
+        `Our family's Yesterlore: open ${familyLink()} and tap your name. That is all. (Or go to yesterlore.com and enter our family code, ${state.me.familyCode}.)`,
         'Copied. Paste it into a message.');
       if (act === 'share-steps') return shareText(
-        `How I sign in to our family's Yesterlore on any device: go to yesterlore.com, enter the family code ${state.me.familyCode}, tap my name (${state.me.name}), and enter my password.`,
+        `How I sign in to our family's Yesterlore on any device: open ${familyLink()} (or go to yesterlore.com and enter the family code ${state.me.familyCode}), tap my name (${state.me.name}), and enter my password.`,
         'Copied. Paste it into a note or a message to yourself.');
       if (act === 'setup-finish') { state.setupDone = false; state.tab = 'today'; render(); return window.scrollTo(0, 0); }
       if (act === 'new-code') {
-        if (!window.confirm('Change the family code? The old code stops working. Nobody already signed in is affected, but tell the family the new one.')) return;
+        if (!window.confirm('Change the family code? The old code and the old family link stop working. Nobody already signed in is affected, but tell the family the new one.')) return;
         state.me.familyCode = (await api('/api/family/access-code', { method: 'POST', json: {} })).accessCode;
         return flash('Your family has a new code.');
       }

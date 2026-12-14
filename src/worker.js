@@ -128,7 +128,8 @@ async function route(request, env, ctx) {
   if (path === '/manifest.webmanifest') return manifest(env, url);
   if (path === '/' && method === 'GET') return appShell(request, env);
   // Starting a family from an invitation, the site owner's page, and the public promises page are screens of the same app.
-  if ((path === '/owner' || path === '/about' || path.startsWith('/start/')) && method === 'GET') {
+  // /f/<family code> is the family link: it opens the sign-in screen at "tap your name". The code is checked by the API, not here.
+  if ((path === '/owner' || path === '/about' || path.startsWith('/start/') || path.startsWith('/f/')) && method === 'GET') {
     const res = await env.ASSETS.fetch(new Request(url.origin + '/', request));
     const out = new Response(res.body, res);
     out.headers.set('cache-control', 'no-store');
