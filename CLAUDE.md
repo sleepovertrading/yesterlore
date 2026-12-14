@@ -70,6 +70,8 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - Personal links, invitation codes, recovery codes and family access codes are keys. Never log them, never print
   them in chat, and keep them out of the daily backup. Recovery codes are stored only as hashes, and passwords
   only as salted PBKDF2 hashes (`people.pass_hash`).
+- The family link (`/f/<code>`) is the family code in a link: it opens sign-in at "tap your name". Treat it exactly
+  as the code: a key, never logged, never printed in chat.
 - The family code gets a relative to their family's list of names. Organizers cannot sign in that way without a
   password; do not relax that. Wrong codes are counted per address and wrong passwords per person.
 - `/audio/*` checks the signed-in person's family on every request. Keep it that way.
