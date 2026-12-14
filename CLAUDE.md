@@ -8,6 +8,7 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 1. **Storage.** Nothing a person says or writes is ever thrown away. Recordings are never deleted or overwritten
    (`recordings`, unique object keys). The written words are never overwritten without the old version being filed
    first (`answer_revisions`, always through `saveBody`). "Remove" on a person stops their link and keeps their work.
+   Photos on stories follow the same rule: taking one off a story sets `photos.removed_at` and hides it; the file stays.
    Do not add a delete path for answers, recordings or bucket objects without Guido asking for it in so many words.
 2. **Continuity.** A family must always be able to get back in and get everything out. Keep working: personal
    links, each family's recovery code, more than one organizer, the backup download (`/api/export` + the zip built
@@ -37,6 +38,9 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - A follow-up question is written from one person's answer and belongs to that person (`questions.person_id`).
   `pickQuestion` offers it to nobody else. Any new query over `questions` must keep shared questions
   (`person_id IS NULL`) and personal ones apart.
+- Recording for someone else: on the paths in `FOR_PATHS` only, `?for=<person>` lets a signed-in relative work on
+  another person's questions in the same family; the answer is theirs and `answers.recorded_by` says who held the
+  phone. Never widen `FOR_PATHS` to settings, people, sign-in or export. `/photo/*` checks family on every request.
 - Starting a family is by single-use invitation. Do not add open sign-up without Guido asking for it; it needs
   a privacy page, terms, abuse protection and a deletion path first.
 

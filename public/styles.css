@@ -265,3 +265,9 @@ audio { border-radius: 22px; }
 .rowlink .muted { display: block; font-size: 15px; }
 #signin .people.who { margin-bottom: 8px; }
 [hidden] { display: none !important; }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin: 6px 0 16px; align-items: start; }
+.photos figure { margin: 0; }
+.photos img { display: block; width: 100%; height: auto; border-radius: 12px; background: var(--wash); }
+.photos .link { font-size: 15px; padding: 6px 0; min-height: 0; }
+.photo-add { cursor: pointer; align-self: center; justify-self: start; }
+.hello + .count { margin-top: -30px; }

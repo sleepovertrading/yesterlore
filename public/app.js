@@ -127,7 +127,7 @@
   // Sends one recording: the audio first, then the request to write it out. Safe to call again for the
   // same take; the server stores each take once.
   async function sendTake(item, onPhase) {
-    const q = `?prompt=${item.promptId}&take=${item.take}`;
+    const q = `?prompt=${item.promptId}&take=${item.take}${item.forId ? '&for=' + item.forId : ''}`;
     let payload = null;
     if (!item.uploaded) {
       if (onPhase) onPhase('saving');
@@ -214,8 +214,44 @@
     flushDrafts();
   }
 
+  // Recording for someone else: while state.forId is set, Today works on that relative's questions.
+  const forQ = (sep) => (state.forId ? sep + 'for=' + state.forId : '');
+  async function loadTellers() {
+    try { state.tellers = (await api('/api/family/tellers')).people; } catch (err) { state.tellers = []; }
+    return state.tellers;
+  }
+  // Photos on a story: shown to the family; the teller, or whoever recorded for them, can add and take off.
+  const photoBlock = (a, canChange) => {
+    const photos = a.photos || [];
+    if (!photos.length && !canChange) return '';
+    return `<div class="photos">${photos.map((ph) => `<figure><img src="${esc(ph.url)}" alt="Photo added to this story" loading="lazy">
+        ${canChange ? `<button class="link danger" data-act="photo-remove" data-id="${ph.id}" data-answer="${a.id}">Take this photo off</button>` : ''}</figure>`).join('')}
+      ${canChange && photos.length < 6 ? `<label class="btn small photo-add">${photos.length ? 'Add another photo' : 'Add a photo'}<input type="file" accept="image/*" data-photo="${a.id}" hidden></label>` : ''}</div>`;
+  };
+  // Phone photos are huge. Scale to at most 1800 pixels on the long side and send a JPEG.
+  async function shrinkPhoto(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('We could not read that photo.')); i.src = url; });
+      const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale)); c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.86));
+      if (!blob) throw new Error('We could not read that photo.');
+      return blob;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  // Put a story's new list of photos wherever that story is on screen.
+  function setPhotos(answerId, photos) {
+    if (state.today && state.today.answer && state.today.answer.id === answerId) state.today.answer.photos = photos;
+    const s = (state.stories || []).find((x) => x.id === answerId); if (s) s.photos = photos;
+    state.family = null; // family pages reload with the change
+    render();
+  }
+
   async function loadToday() {
-    try { state.today = await api('/api/today'); } catch (err) { state.today = { prompt: null, answer: null, error: err.message }; }
+    try { state.today = await api('/api/today' + forQ('?')); } catch (err) { state.today = { prompt: null, answer: null, error: err.message }; }
     state.draft = null;
     const p = state.today.prompt;
     if (p) {
@@ -537,14 +573,23 @@
 
   function viewToday() {
     const t = state.today || {};
-    const head = `<p class="date">${esc(new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }))}</p>
-      <h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1>${waitingCard()}`;
+    const today = esc(new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }));
+    const others = (state.tellers || []).filter((x) => !x.you);
+    const head = state.forId
+      ? `<p class="date">${today}</p><h1 class="hello">Recording for ${esc(state.forName)}.</h1>
+         <p class="muted count">These are ${esc(state.forName)}'s questions, and the story is filed under their name. <button class="link" data-act="for-clear">Back to my own questions</button></p>${waitingCard()}`
+      : `<p class="date">${today}</p><h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1>
+         ${state.forPick ? `<section class="card quiet"><h3>Who are you recording for?</h3>
+            ${others.length ? `<p class="muted">Sit with them, read the question aloud, and record their answer or type it. It is saved under their name.</p>
+              <div class="row">${others.map((x) => `<button class="btn small" data-act="for-set" data-id="${x.id}" data-name="${esc(x.name)}">${esc(x.name)}</button>`).join('')}<button class="link" data-act="for-cancel">Cancel</button></div>`
+              : `<p class="muted">${state.tellers ? 'Nobody else is in your family yet. ' + (state.me.isAdmin ? 'Add them under Settings, then come back. They never need to sign in.' : 'Ask an organizer to add them. They never need to sign in.') : 'Loading…'}</p><button class="link" data-act="for-cancel">Cancel</button>`}</section>`
+           : `<p class="count"><button class="link" data-act="for-pick">Record for someone else</button></p>`}${waitingCard()}`;
     if (!t.prompt) {
       return `${head}<section class="card"><p>${esc(t.error || 'You have answered every question we have so far. New ones are on the way.')}</p></section>${reminderCard()}`;
     }
     const p = t.prompt;
     const a = t.answer;
-    const question = `<p class="track">${esc(p.trackName)}</p><h2 class="question">${esc(p.question)}</h2>`;
+    const question = `<p class="track">${p.askedBy ? esc(p.askedBy) + ' asks' : esc(p.trackName)}</p><h2 class="question">${esc(p.question)}</h2>`;
 
     if (p.status === 'skipped') {
       return `${head}<section class="card indexed">${question}
@@ -568,7 +613,7 @@
       recorder = `<div class="recorder">
         ${a && a.hasAudio ? `<audio controls preload="metadata" src="${esc(a.audioUrl)}"></audio>` : ''}
         ${a && a.earlier && a.earlier.length ? `<p class="muted">${a.earlier.length === 1 ? 'Your earlier recording is kept too.' : `Your ${a.earlier.length} earlier recordings are kept too.`}</p>` : ''}
-        ${canRecord() ? `<button class="btn record" data-act="record">${a && a.hasAudio ? 'Record again' : 'Record your answer'}</button>` : ''}
+        ${canRecord() ? `<button class="btn record" data-act="record">${a && a.hasAudio ? 'Record again' : (state.forId ? 'Record their answer' : 'Record your answer')}</button>` : ''}
         ${rec.error ? `<p class="error" role="alert">${esc(rec.error)}</p>` : ''}</div>`;
     }
 
@@ -577,12 +622,12 @@
       <section class="card indexed">${question}
         ${answered && !unsaved ? '<p class="saved">Saved. You can add to it or fix the words whenever you like.</p>' : ''}
         ${recorder}
-        <label class="answer-label" for="answer">${a && a.hasAudio ? 'Your words, written out. Fix anything that is wrong.' : canRecord() ? 'Or type your answer' : 'Type your answer'}</label>
+        <label class="answer-label" for="answer">${a && a.hasAudio ? 'Your words, written out. Fix anything that is wrong.' : canRecord() ? (state.forId ? 'Or type their answer' : 'Or type your answer') : 'Type your answer'}</label>
         <textarea id="answer" rows="7" placeholder="Take your time. A few sentences is plenty.">${esc(text)}</textarea>
         ${unsaved ? '<p class="muted">Not saved yet. These words are kept on this phone until you save.</p>' : ''}
         <button class="btn primary" data-act="save" ${rec.phase !== 'idle' ? 'disabled' : ''}>${answered ? 'Save changes' : 'Save my answer'}</button>
         ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><button class="link" data-act="skip">${p.extra ? 'No more today' : 'Skip today'}</button></p>`}
-      </section>${answered && !unsaved && t.canMore && rec.phase === 'idle' ? `<section class="card quiet"><h3>Feel like telling more?</h3>
+      </section>${a ? photoBlock(a, true) : ''}${answered && !unsaved && t.canMore && rec.phase === 'idle' ? `<section class="card quiet"><h3>Feel like telling more?</h3>
         <p class="muted">One a day is plenty, but you can answer another whenever the mood takes you.</p>
         <button class="btn" data-act="more">Give me another question</button></section>` : ''}${state.me.isAdmin && !state.me.hasPassword ? `<section class="card quiet"><h3>Sign in on your other devices</h3>
         <p class="muted">Choose a password, and you can get in from any phone or computer with your family code.</p>
@@ -667,7 +712,7 @@
 
     const prompt = state.today.prompt;
     // First, the recording is written to this phone. From here on it cannot be lost to a bad connection.
-    const item = { take: newTake(), promptId: prompt.id, type, blob, at: Date.now(), uploaded: false, tries: 0 };
+    const item = { take: newTake(), promptId: prompt.id, forId: state.forId || 0, type, blob, at: Date.now(), uploaded: false, tries: 0 };
     busyTakes.add(item.take);
     await outbox.put(item);
 
@@ -678,7 +723,7 @@
       state.rec = { phase: 'saving', seconds: 0, error: '' };
       render();
       // Anything typed but not yet saved is saved first, so the spoken words are added after it.
-      if (typed) { mine(await api('/api/answer?prompt=' + prompt.id, { method: 'PUT', json: { body: typed } })); drafts.clear(prompt.id); state.draft = null; }
+      if (typed) { mine(await api('/api/answer?prompt=' + prompt.id + forQ('&'), { method: 'PUT', json: { body: typed } })); drafts.clear(prompt.id); state.draft = null; }
       const payload = await sendTake(item, (phase) => { state.rec = { phase, seconds: 0, error: '' }; render(); });
       mine(payload);
       state.draft = null;
@@ -715,7 +760,7 @@
     const text = (state.draft != null ? state.draft : (state.today.answer && state.today.answer.body) || '').trim();
     if (!text && !(state.today.answer && state.today.answer.hasAudio)) return flash('Write or record something first.');
     try {
-      state.today = await api('/api/answer?prompt=' + prompt.id, { method: 'PUT', json: { body: text } });
+      state.today = await api('/api/answer?prompt=' + prompt.id + forQ('&'), { method: 'PUT', json: { body: text } });
       state.draft = null;
       drafts.clear(prompt.id);
       state.stories = null;
@@ -736,8 +781,9 @@
       state.stories.map((s) => `
         <article class="card indexed story">
           <p class="track">${esc(s.trackName)}</p>
-          <p class="when">${esc(niceDayYear(s.day))}</p>
+          <p class="when">${esc(niceDayYear(s.day))}${s.recordedBy ? ', recorded by ' + esc(s.recordedBy) : ''}</p>
           <h2 class="question small">${esc(s.question)}</h2>
+          ${photoBlock(s, true)}
           ${s.hasAudio ? `<audio controls preload="none" src="${esc(s.audioUrl)}"></audio>` : ''}
           ${s.earlier && s.earlier.length ? `<details class="earlier"><summary>${s.earlier.length === 1 ? '1 earlier recording' : s.earlier.length + ' earlier recordings'}</summary>
             ${s.earlier.map((r) => `<audio controls preload="none" src="${esc(r.url)}"></audio>`).join('')}</details>` : ''}
@@ -771,6 +817,8 @@
       'Yesterlore has no delete button for stories or recordings. If someone leaves the family\'s Yesterlore, their link stops working and everything they told stays.'],
     ['Only your family can read and hear your stories',
       'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with your family\'s code and your name, or with a private link of your own. Anyone can add a password so that only they can sign in under their name, and organizers always have one. Within a family, a relative who knows the family code could sign in under the name of someone who has not added a password.'],
+    ['Stories recorded for someone else, and photos',
+      'A relative can sit with someone and record or type their answers for them. The story is filed under the name of the person who told it, and shows who recorded it. A photo added to a story is kept with it, shown only to your family, and included in your backup. Photos are not sent to any outside service. Taking a photo off a story hides it; like a recording, the file itself is kept.'],
     ['If an organizer is locked out',
       'Organizers make new links for their own family, and the family\'s recovery code signs an organizer back in. If an organizer loses both, the person who runs Yesterlore can make that organizer a new link when they ask. The old link stops working, and the family\'s organizers see a dated note in Settings every time this happens. This is the one way the person who runs the site could open a family\'s Yesterlore, and it is never done without being asked.'],
     ['You can take everything with you',
@@ -838,8 +886,9 @@
     const mine = s.personId === state.me.id || state.me.isAdmin;
     return `<article class="card indexed story">
       <p class="track">${esc(s.trackName)}</p>
-      <p class="when">${s.tellerId ? `<button class="link plain" data-act="person" data-id="${s.tellerId}">${esc(s.teller)}</button>` : esc(s.teller)}, ${esc(niceDayYear(s.day))}</p>
+      <p class="when">${s.tellerId ? `<button class="link plain" data-act="person" data-id="${s.tellerId}">${esc(s.teller)}</button>` : esc(s.teller)}, ${esc(niceDayYear(s.day))}${s.recordedBy ? ', recorded by ' + esc(s.recordedBy) : ''}</p>
       <h2 class="question small">${esc(s.question)}</h2>
+      ${photoBlock(s, false)}
       ${s.audioUrl ? `<audio controls preload="none" src="${esc(s.audioUrl)}"></audio>` : ''}
       ${s.body ? `<div class="body">${esc(s.body).replace(/\n/g, '<br>')}</div>` : '<p class="muted">Recording only, no written words yet.</p>'}
       ${s.people.length || mine ? `<p class="chips"><span class="muted">About</span>
@@ -856,10 +905,19 @@
     if (v.kind === 'book') return viewBook();
     const f = state.family;
     if (!f) { loadFamily(); return '<p class="loading">Gathering the family\'s stories…</p>'; }
+    if (!state.tellers && !state.tellersAsked) { state.tellersAsked = true; loadTellers().then(() => { if (state.tab === 'family') render(); }); }
     const counts = (p) => [p.told ? `told ${p.told}` : '', p.mentioned ? `in ${p.mentioned} ${p.mentioned === 1 ? 'story' : 'stories'}` : ''].filter(Boolean).join(', ') || 'no stories yet';
     return `<h1 class="hello">${esc(state.me.family)}</h1>
       ${f.error ? `<p class="error">${esc(f.error)}</p>` : ''}
       ${f.aiOn && f.pending ? `<p class="muted reading">Reading ${f.pending} new ${f.pending === 1 ? 'story' : 'stories'} for people and quotes…</p>` : ''}
+      <section class="card"><h2>Ask someone a question</h2>
+        <p class="muted">Write a question for one relative. It becomes their next question, with your name on it.</p>
+        ${(state.tellers || []).filter((x) => !x.you).length ? `<form id="ask">
+          <label>Who<select name="personId" required>${state.tellers.filter((x) => !x.you).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
+          <label>Your question<textarea name="text" rows="3" required minlength="12" maxlength="300" placeholder="Tell me about the night the car broke down."></textarea></label>
+          <button class="btn primary" type="submit">Send the question</button></form>`
+          : `<p class="muted">${state.tellers ? 'There is nobody else in your family to ask yet.' : 'Loading…'}</p>`}
+      </section>
       <section class="card"><h2>People</h2>
         <p class="muted">Tap a name to see every story they told and every story told about them.</p>
         <ul class="people who">${f.people.map((p) => `<li><button class="rowlink" data-act="person" data-id="${p.id}">
@@ -1155,6 +1213,8 @@
     for (const a of data.answers) { if (!byPerson.has(a.person)) byPerson.set(a.person, []); byPerson.get(a.person).push(a); }
     const body = [...byPerson].map(([person, answers]) => `<section><h2>${esc(person)}</h2>${answers.map((a) => `
       <article><p class="meta">${esc(a.track)}, ${esc(niceDayYear(a.day))}</p><h3>${esc(a.question)}</h3>
+      ${a.recordedBy || a.askedBy ? `<p class="meta">${[a.askedBy ? 'Asked by ' + esc(a.askedBy) : '', a.recordedBy ? 'Recorded by ' + esc(a.recordedBy) : ''].filter(Boolean).join('. ')}</p>` : ''}
+      ${(a.photos || []).map((ph) => `<p><img src="${esc(ph.file)}" alt="" style="max-width:100%;height:auto"></p>`).join('')}
       ${a.recordings.map((r) => `<audio controls preload="none" src="${esc(r.file)}"></audio>`).join('')}
       ${a.words ? `<p>${esc(a.words).replace(/\n/g, '<br>')}</p>` : ''}</article>`).join('')}</section>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1167,7 +1227,7 @@
     if (state.backup) return;
     try {
       const data = await api('/api/export');
-      const recordings = data.answers.flatMap((a) => a.recordings);
+      const recordings = data.answers.flatMap((a) => a.recordings.concat(a.photos || []));
       state.backup = { done: 0, total: recordings.length };
       render();
       const files = [];
@@ -1180,7 +1240,7 @@
         } catch (e) { missing.push(r.file); }
         state.backup.done++;
         const el = app.querySelector('.working');
-        if (el && state.tab === 'settings') el.textContent = `Gathering ${state.backup.done} of ${state.backup.total} recordings…`;
+        if (el && state.tab === 'settings') el.textContent = `Gathering ${state.backup.done} of ${state.backup.total} recordings and photos…`;
       }
       const text = (s, type) => new Blob([s], { type });
       const readme = `Yesterlore backup for ${data.family}, saved ${data.exportedAt}.\n\n` +
@@ -1241,7 +1301,18 @@
 
   /* ---------- events ---------- */
 
-  app.addEventListener('change', (e) => {
+  app.addEventListener('change', async (e) => {
+    if (e.target.dataset && e.target.dataset.photo && e.target.files && e.target.files[0]) {
+      const id = Number(e.target.dataset.photo);
+      const label = e.target.closest('label');
+      if (label) label.firstChild.textContent = 'Adding…';
+      try {
+        const blob = await shrinkPhoto(e.target.files[0]);
+        const out = await api('/api/answers/' + id + '/photo', { method: 'PUT', raw: blob, type: 'image/jpeg' });
+        setPhotos(id, out.photos);
+      } catch (err) { flash(err.message); }
+      return;
+    }
     if (e.target.name === 'audience') { const c = document.getElementById('custom-audience'); if (c) c.hidden = e.target.value !== 'custom'; }
     if (e.target.id === 'code-saved') document.getElementById('code-done').disabled = !e.target.checked;
   });
@@ -1278,13 +1349,13 @@
       if (act === 'flush') { await flushOutbox(); if (state.waiting) flash('Still no connection. Your recording stays safe on this phone.'); return; }
       if (act === 'swap') {
         const old = state.today.prompt.id;
-        state.today = await api('/api/today/swap', { method: 'POST', json: {} });
+        state.today = await api('/api/today/swap' + forQ('?'), { method: 'POST', json: {} });
         drafts.clear(old); state.draft = null;
         return render();
       }
-      if (act === 'more') { keepDraft(); state.today = await api('/api/today/more', { method: 'POST', json: {} }); state.draft = null; render(); window.scrollTo(0, 0); return; }
-      if (act === 'skip') { state.today = await api('/api/today/skip', { method: 'POST', json: {} }); return render(); }
-      if (act === 'unskip') { state.today = await api('/api/today/skip', { method: 'POST', json: { undo: true } }); return render(); }
+      if (act === 'more') { keepDraft(); state.today = await api('/api/today/more' + forQ('?'), { method: 'POST', json: {} }); state.draft = null; render(); window.scrollTo(0, 0); return; }
+      if (act === 'skip') { state.today = await api('/api/today/skip' + forQ('?'), { method: 'POST', json: {} }); return render(); }
+      if (act === 'unskip') { state.today = await api('/api/today/skip' + forQ('?'), { method: 'POST', json: { undo: true } }); return render(); }
       if (act === 'push-on') { await pushOn(); return render(); }
       if (act === 'push-off') { await pushOff(); return render(); }
       if (act === 'push-test') { const r = await api('/api/push/test', { method: 'POST', json: {} }); return flash(r.delivered ? 'Sent. It should appear in a moment.' : 'The test could not be delivered. Try turning reminders off and on again.'); }
@@ -1323,6 +1394,20 @@
         return flash('Your family has a new code.');
       }
       if (act === 'drop-password') { await api('/api/me/password', { method: 'POST', json: { remove: true } }); state.me.hasPassword = false; return flash('Your password was removed.'); }
+      if (act === 'for-pick') { state.forPick = true; render(); if (!state.tellers) { await loadTellers(); render(); } return; }
+      if (act === 'for-cancel') { state.forPick = false; return render(); }
+      if (act === 'for-set' || act === 'for-clear') {
+        keepDraft();
+        state.forId = act === 'for-set' ? Number(btn.dataset.id) : 0;
+        state.forName = act === 'for-set' ? btn.dataset.name : '';
+        state.forPick = false; state.draft = null;
+        await loadToday(); render(); return window.scrollTo(0, 0);
+      }
+      if (act === 'photo-remove') {
+        if (!window.confirm('Take this photo off the story? The story keeps everything else.')) return;
+        const out = await api('/api/photos/' + btn.dataset.id + '/remove', { method: 'POST', json: {} });
+        return setPhotos(Number(btn.dataset.answer), out.photos);
+      }
       if (act === 'to-settings') { state.tab = 'settings'; render(); return window.scrollTo(0, 0); }
       if (act === 'new-recovery') {
         if (!window.confirm("Make a new recovery code for your family? The old code will stop working.")) return;
@@ -1423,6 +1508,15 @@
         const out = await api('/api/books', { method: 'POST', json: { length: f.get('length'), audience, theme: f.get('theme'), subjectId: Number(f.get('subject')) || undefined } });
         await writeBook(out.id, out.title);
       } catch (err) { state.bookWork = { id: 0, title: 'That did not work', written: 0, chapters: 0, error: err.message }; render(); }
+    }
+    if (e.target.id === 'ask') {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try {
+        const out = await api('/api/family/ask', { method: 'POST', json: { personId: Number(f.get('personId')), text: String(f.get('text')) } });
+        e.target.reset(); flash(`Sent. It will be ${out.name}'s next question.`);
+      } catch (err) { flash(err.message); }
+      return;
     }
     if (e.target.id === 'set-password') {
       e.preventDefault();
