@@ -35,6 +35,7 @@ const TRACKS = {
   crossroads: 'Crossroads',
   culture: 'Songs, shows and screens',
   thread: 'Picking up a thread',
+  asked: 'Asked by your family',
 };
 
 // Follow-up questions are written for one person from their own answers (readAnswer in src/together.js).
@@ -47,6 +48,13 @@ const MAX_PER_DAY = 15;
 // prompts.day is unique per person, so the first question of a day is stored as 'YYYY-MM-DD' and any further
 // ones as 'YYYY-MM-DD.2', '.3' and so on. Everything else (answers.day, file names, dates shown) uses the plain date.
 const dayOf = (d) => String(d).slice(0, 10);
+
+// The only paths where a relative may act for another person in their family (see "Recording for someone else").
+const FOR_PATHS = new Set(['/api/today', '/api/today/swap', '/api/today/skip', '/api/today/more', '/api/answer', '/api/answer/audio', '/api/answer/transcribe']);
+const PHOTO_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const MAX_PHOTOS = 6;
+const photoList = (ids) => String(ids || '').split(',').filter(Boolean).map((id) => ({ id: Number(id), url: '/photo/' + id }));
 
 const AUDIO_EXT = { 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' };
 
@@ -130,6 +138,11 @@ async function route(request, env, ctx) {
   if (path.startsWith('/audio/') && (method === 'GET' || method === 'HEAD')) {
     const me = await requirePerson(request, env);
     return serveAudio(request, env, me, path.slice(7));
+  }
+
+  if (path.startsWith('/photo/') && (method === 'GET' || method === 'HEAD')) {
+    const me = await requirePerson(request, env);
+    return servePhoto(env, me, Number(path.slice(7)));
   }
 
   if (path.startsWith('/api/')) return api(request, env, ctx, url, path, method);
@@ -492,7 +505,21 @@ async function api(request, env, ctx, url, path, method) {
     throw new HttpError(404, 'Not found.');
   }
 
-  const me = await requirePerson(request, env);
+  let me = await requirePerson(request, env);
+  const signedIn = me;
+
+  // Recording for someone else. A relative sits with a person who will never open the app and answers that
+  // person's questions with them: on these paths only, ?for=<person> makes the work theirs (their question,
+  // their name on the story), and answers.recorded_by remembers who held the phone. Same family only.
+  const forId = Number(url.searchParams.get('for') || 0);
+  if (forId && forId !== me.id && FOR_PATHS.has(path)) {
+    const other = await env.DB.prepare(
+      `SELECT p.*, f.name AS family_name, f.access_code AS family_code FROM people p JOIN families f ON f.id = p.family_id
+       WHERE p.id = ? AND p.family_id = ? AND p.removed_at IS NULL`
+    ).bind(forId, me.family_id).first();
+    if (!other) throw new HttpError(404, 'We could not find that person in your family.');
+    me = { ...other, recorded_by: signedIn.id };
+  }
 
   // People, quotes and story books: how the family's answers come together (src/together.js).
   const shared = await together({ json, HttpError, body, clean, TRACKS, requireAdmin }, request, env, ctx, url, path, method, me);
@@ -599,7 +626,8 @@ async function api(request, env, ctx, url, path, method) {
     if (!already) {
       // Each family has a cap on recording space, so one family cannot use up what all of them share.
       const space = await env.DB.prepare(
-        `SELECT f.storage_cap_bytes AS cap, (SELECT COALESCE(SUM(audio_bytes), 0) FROM recordings WHERE family_id = f.id) AS used
+        `SELECT f.storage_cap_bytes AS cap, (SELECT COALESCE(SUM(audio_bytes), 0) FROM recordings WHERE family_id = f.id)
+                + (SELECT COALESCE(SUM(photo_bytes), 0) FROM photos WHERE family_id = f.id) AS used
          FROM families f WHERE f.id = ?`
       ).bind(me.family_id).first();
       if (space.used + len > space.cap) {
@@ -650,7 +678,9 @@ async function api(request, env, ctx, url, path, method) {
 
   if (path === '/api/answers' && method === 'GET') {
     const rows = await env.DB.prepare(
-      `SELECT a.id, a.day, a.body, a.audio_key, a.updated_at, q.text AS question, q.track
+      `SELECT a.id, a.day, a.body, a.audio_key, a.updated_at, q.text AS question, q.track,
+              (SELECT group_concat(ph.id) FROM photos ph WHERE ph.answer_id = a.id AND ph.removed_at IS NULL) AS photo_ids,
+              (SELECT pr.name FROM people pr WHERE pr.id = a.recorded_by) AS recorded_by_name
        FROM answers a JOIN questions q ON q.id = a.question_id
        WHERE a.person_id = ? ORDER BY a.day DESC, a.id DESC LIMIT 1000`
     ).bind(me.id).all();
@@ -671,6 +701,69 @@ async function api(request, env, ctx, url, path, method) {
   }
 
   /* taking everything out */
+
+  // Everyone in the family, by name: who you can record for, and who you can ask a question.
+  if (path === '/api/family/tellers' && method === 'GET') {
+    const rows = await env.DB.prepare('SELECT id, name FROM people WHERE family_id = ? AND removed_at IS NULL ORDER BY name').bind(me.family_id).all();
+    return json({ people: rows.results.map((p) => ({ id: p.id, name: p.name, you: p.id === signedIn.id })) });
+  }
+
+  // Ask a relative a question. It becomes that person's next question, marked with who asked.
+  if (path === '/api/family/ask' && method === 'POST') {
+    const b = await body(request);
+    const text = clean(b.text, 320);
+    if (text.length < 12) throw new HttpError(400, 'Please write a little more, so they know what you are asking.');
+    if (text.length > 300) throw new HttpError(400, 'Please keep the question under 300 characters.');
+    const target = await env.DB.prepare('SELECT id, name FROM people WHERE id = ? AND family_id = ? AND removed_at IS NULL').bind(Number(b.personId), me.family_id).first();
+    if (!target) throw new HttpError(404, 'We could not find that person in your family.');
+    if (target.id === me.id) throw new HttpError(400, 'Pick someone else in the family to ask.');
+    const waiting = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM questions q WHERE q.person_id = ?1 AND q.source = 'family' AND q.id NOT IN (SELECT question_id FROM prompts WHERE person_id = ?1)"
+    ).bind(target.id).first();
+    if (waiting.n >= 20) throw new HttpError(409, `${target.name} already has plenty of questions waiting from the family. Try again once they have answered a few.`);
+    await env.DB.prepare(
+      "INSERT INTO questions (track, text, source, person_id, asked_by, created_at) VALUES ('asked', ?, 'family', ?, ?, datetime('now'))"
+    ).bind(text, target.id, me.id).run();
+    return json({ ok: true, name: target.name });
+  }
+
+  // A photo for a story, added by the teller or by whoever recorded it for them. Kept like a recording.
+  m = path.match(/^\/api\/answers\/(\d+)\/photo$/);
+  if (m && method === 'PUT') {
+    const answer = await env.DB.prepare('SELECT id, person_id, family_id, recorded_by FROM answers WHERE id = ? AND family_id = ?').bind(Number(m[1]), me.family_id).first();
+    if (!answer || (answer.person_id !== me.id && answer.recorded_by !== me.id)) throw new HttpError(404, 'We could not find that story.');
+    const type = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const ext = PHOTO_TYPES[type];
+    if (!ext) throw new HttpError(415, 'Please choose a photo (JPEG, PNG or WebP).');
+    const bytes = await request.arrayBuffer();
+    if (!bytes.byteLength) throw new HttpError(400, 'That photo was empty.');
+    if (bytes.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, 'That photo is too large.');
+    const have = await env.DB.prepare('SELECT COUNT(*) AS n FROM photos WHERE answer_id = ? AND removed_at IS NULL').bind(answer.id).first();
+    if (have.n >= MAX_PHOTOS) throw new HttpError(409, `A story can hold ${MAX_PHOTOS} photos.`);
+    const space = await env.DB.prepare(
+      `SELECT f.storage_cap_bytes AS cap, (SELECT COALESCE(SUM(audio_bytes), 0) FROM recordings WHERE family_id = f.id)
+              + (SELECT COALESCE(SUM(photo_bytes), 0) FROM photos WHERE family_id = f.id) AS used FROM families f WHERE f.id = ?`
+    ).bind(me.family_id).first();
+    if (space.used + bytes.byteLength > space.cap) throw new HttpError(507, "Your family's storage space is full. Ask whoever invited your family to Yesterlore for more room. Nothing already saved is affected.");
+    const key = `f${answer.family_id}/p${answer.person_id}/photos/${answer.id}-${crypto.randomUUID()}.${ext}`;
+    await env.AUDIO.put(key, bytes, { httpMetadata: { contentType: type } });
+    await env.DB.prepare('INSERT INTO photos (answer_id, person_id, family_id, added_by, photo_key, photo_type, photo_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(answer.id, answer.person_id, answer.family_id, me.id, key, type, bytes.byteLength).run();
+    const now = await env.DB.prepare('SELECT group_concat(id) AS ids FROM photos WHERE answer_id = ? AND removed_at IS NULL').bind(answer.id).first();
+    return json({ ok: true, photos: photoList(now.ids) });
+  }
+
+  // Taking a photo off a story hides it. The file itself is kept, like everything else a person gives us.
+  m = path.match(/^\/api\/photos\/(\d+)\/remove$/);
+  if (m && method === 'POST') {
+    const photo = await env.DB.prepare(
+      'SELECT ph.id, ph.answer_id, a.person_id, a.recorded_by FROM photos ph JOIN answers a ON a.id = ph.answer_id WHERE ph.id = ? AND ph.family_id = ? AND ph.removed_at IS NULL'
+    ).bind(Number(m[1]), me.family_id).first();
+    if (!photo || (photo.person_id !== me.id && photo.recorded_by !== me.id)) throw new HttpError(404, 'We could not find that photo.');
+    await env.DB.prepare("UPDATE photos SET removed_at = datetime('now') WHERE id = ?").bind(photo.id).run();
+    const now = await env.DB.prepare('SELECT group_concat(id) AS ids FROM photos WHERE answer_id = ? AND removed_at IS NULL').bind(photo.answer_id).first();
+    return json({ ok: true, photos: photoList(now.ids) });
+  }
 
   if (path === '/api/export' && method === 'GET') {
     return json(await exportData(env, me, url.origin));
@@ -887,6 +980,16 @@ async function ensureBank(env) {
 
 async function pickQuestion(env, personId, exceptId = 0) {
   await ensureBank(env);
+  // A question a relative wrote for this person comes before anything else.
+  const fromFamily = await env.DB.prepare(
+    `SELECT q.id, q.track, q.text FROM questions q
+     WHERE q.active = 1 AND q.person_id = ?1 AND q.source = 'family' AND q.id != ?2
+       AND q.id NOT IN (SELECT question_id FROM answers WHERE person_id = ?1)
+       AND q.id NOT IN (SELECT question_id FROM passed WHERE person_id = ?1)
+       AND q.id NOT IN (SELECT question_id FROM prompts WHERE person_id = ?1)
+     ORDER BY q.id LIMIT 1`
+  ).bind(personId, exceptId).first();
+  if (fromFamily) return fromFamily;
   // A follow-up written for this person and never yet asked. q.person_id = ?1 is what keeps one family's
   // details out of another family's questions: never loosen it.
   const thread = (waitHours) => env.DB.prepare(
@@ -948,7 +1051,11 @@ async function promptFor(env, me, url) {
 }
 
 async function answerFor(env, promptId) {
-  return env.DB.prepare('SELECT * FROM answers WHERE prompt_id = ?').bind(promptId).first();
+  return env.DB.prepare(
+    `SELECT a.*, (SELECT group_concat(ph.id) FROM photos ph WHERE ph.answer_id = a.id AND ph.removed_at IS NULL) AS photo_ids,
+              (SELECT pr.name FROM people pr WHERE pr.id = a.recorded_by) AS recorded_by_name
+     FROM answers a WHERE a.prompt_id = ?`
+  ).bind(promptId).first();
 }
 
 // Changing the written words always files the old version first.
@@ -964,10 +1071,10 @@ async function upsertAnswer(env, me, prompt, fields) {
   const existing = await answerFor(env, prompt.id);
   if (!existing) {
     await env.DB.prepare(
-      `INSERT INTO answers (prompt_id, person_id, family_id, question_id, day, body, transcript, audio_key, audio_type, audio_bytes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO answers (recorded_by, prompt_id, person_id, family_id, question_id, day, body, transcript, audio_key, audio_type, audio_bytes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
-      prompt.id, me.id, me.family_id, prompt.question_id, dayOf(prompt.day),
+      me.recorded_by ?? null, prompt.id, me.id, me.family_id, prompt.question_id, dayOf(prompt.day),
       fields.body || '', fields.transcript ?? null, fields.audio_key ?? null, fields.audio_type ?? null, fields.audio_bytes ?? null
     ).run();
   } else {
@@ -992,20 +1099,23 @@ function shapeAnswer(a, recordings = []) {
     audioUrl: a.audio_key ? `/audio/${a.id}?v=${encodeURIComponent(a.audio_key.slice(-24))}` : null,
     earlier: earlier.map((r) => ({ id: r.id, url: `/audio/r/${r.id}`, at: r.created_at })),
     question: a.question, track: a.track, trackName: TRACKS[a.track] || a.track,
+    photos: photoList(a.photo_ids), recordedBy: a.recorded_by_name || null,
   };
 }
 
 async function promptPayload(env, me, promptId) {
   const prompt = await env.DB.prepare('SELECT * FROM prompts WHERE id = ? AND person_id = ?').bind(promptId, me.id).first();
   if (!prompt) return { prompt: null, answer: null };
-  const q = await env.DB.prepare('SELECT id, track, text FROM questions WHERE id = ?').bind(prompt.question_id).first();
+  const q = await env.DB.prepare(
+    'SELECT q.id, q.track, q.text, (SELECT name FROM people WHERE id = q.asked_by) AS asked_by_name FROM questions q WHERE q.id = ?'
+  ).bind(prompt.question_id).first();
   const a = await env.DB.prepare('SELECT id, day, body, audio_key, updated_at FROM answers WHERE prompt_id = ?').bind(prompt.id).first();
   const recs = a ? (await env.DB.prepare('SELECT id, answer_id, audio_key, created_at FROM recordings WHERE answer_id = ? ORDER BY id DESC').bind(a.id).all()).results : [];
   // "Another question" is offered only on today's newest question, once it has an answer, up to the daily limit.
   const day = dayOf(prompt.day);
   const today = await env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS newest FROM prompts WHERE person_id = ? AND (day = ? OR day LIKE ?)').bind(me.id, day, day + '.%').first();
   return {
-    prompt: { id: prompt.id, day, extra: String(prompt.day).length > 10, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track },
+    prompt: { id: prompt.id, day, extra: String(prompt.day).length > 10, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track, askedBy: q.asked_by_name || null },
     answer: a ? shapeAnswer({ ...a, question: q.text, track: q.track }, recs) : null,
     todayCount: today.n,
     canMore: !!a && today.newest === prompt.id && day === localNow(me.tz).day && today.n < MAX_PER_DAY,
@@ -1022,6 +1132,15 @@ async function todayPayload(env, me) {
 
 // /audio/<answer id> is the newest recording of an answer; /audio/r/<recording id> is one particular take.
 // Anyone in the same family may listen. Range requests are honoured because iPhones require them to play audio.
+// A photo is shown only to the family it belongs to, and not at all once it has been taken off its story.
+async function servePhoto(env, me, id) {
+  const row = await env.DB.prepare('SELECT photo_key, photo_type, family_id FROM photos WHERE id = ? AND removed_at IS NULL').bind(id).first();
+  if (!row || row.family_id !== me.family_id) throw new HttpError(404, 'Not found.');
+  const obj = await env.AUDIO.get(row.photo_key);
+  if (!obj) throw new HttpError(404, 'Not found.');
+  return new Response(obj.body, { headers: { 'content-type': row.photo_type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' } });
+}
+
 async function serveAudio(request, env, me, rest) {
   let row;
   if (rest.startsWith('r/')) {
@@ -1071,9 +1190,15 @@ async function exportData(env, me, origin) {
   const arg = whole ? me.family_id : me.id;
   const answers = await env.DB.prepare(
     `SELECT a.id, a.day, a.body, a.transcript, a.created_at, a.updated_at, p.id AS person_id, p.name AS person,
-            q.text AS question, q.track
+            q.text AS question, q.track,
+            (SELECT pr.name FROM people pr WHERE pr.id = a.recorded_by) AS recorded_by,
+            (SELECT pa.name FROM people pa WHERE pa.id = q.asked_by) AS asked_by
      FROM answers a JOIN people p ON p.id = a.person_id JOIN questions q ON q.id = a.question_id
      WHERE ${where} ORDER BY p.name, a.day, a.id`
+  ).bind(arg).all();
+  const pics = await env.DB.prepare(
+    `SELECT ph.id, ph.answer_id, ph.photo_key, ph.photo_type, ph.photo_bytes, ph.created_at
+     FROM photos ph JOIN answers a ON a.id = ph.answer_id WHERE ${where} AND ph.removed_at IS NULL ORDER BY ph.id`
   ).bind(arg).all();
   const recs = await env.DB.prepare(
     `SELECT r.id, r.answer_id, r.audio_key, r.audio_type, r.audio_bytes, r.transcript, r.created_at
@@ -1121,6 +1246,14 @@ async function exportData(env, me, origin) {
         file: `audio/${fileSafe(a.person)}/${a.day}-answer${a.id}-take${r.id}.${AUDIO_EXT[r.audio_type] || 'bin'}`,
         url: `${origin}/audio/r/${r.id}`,
       })),
+      // Added 2026-12: who held the phone if not the teller, who in the family asked the question, and photos.
+      recordedBy: a.recorded_by || null,
+      askedBy: a.asked_by || null,
+      photos: pics.results.filter((ph) => ph.answer_id === a.id).map((ph) => ({
+        id: ph.id, type: ph.photo_type, bytes: ph.photo_bytes, addedAt: ph.created_at,
+        file: `photos/${fileSafe(a.person)}/${a.day}-answer${a.id}-photo${ph.id}.${PHOTO_TYPES[ph.photo_type] || 'bin'}`,
+        url: `${origin}/photo/${ph.id}`,
+      })),
     })),
   };
 }
@@ -1144,6 +1277,7 @@ async function writeBackup(env) {
     answers: 'SELECT * FROM answers',
     recordings: 'SELECT * FROM recordings',
     owner_actions: 'SELECT * FROM owner_actions',
+    photos: 'SELECT * FROM photos',
     answer_revisions: 'SELECT * FROM answer_revisions',
     subjects: 'SELECT * FROM subjects',
     mentions: 'SELECT * FROM mentions',
@@ -1164,7 +1298,7 @@ async function writeBackup(env) {
 // Compares the recordings on record with the files in the bucket. It lists the bucket a thousand at a time
 // instead of asking for each file, so it stays cheap; past 20,000 files it says the check was not complete.
 async function checkRecordings(env) {
-  const want = (await env.DB.prepare('SELECT audio_key FROM recordings').all()).results.map((r) => r.audio_key);
+  const want = (await env.DB.prepare('SELECT audio_key FROM recordings UNION ALL SELECT photo_key FROM photos').all()).results.map((r) => r.audio_key);
   const have = new Set();
   let cursor;
   let pages = 0;

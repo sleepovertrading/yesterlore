@@ -399,7 +399,9 @@ export async function bookPayload(env, book) {
 async function stories(env, k, familyId, where, args, limit) {
   const rows = await env.DB.prepare(
     `SELECT a.id, a.day, a.body, a.audio_key, a.person_id, p.name AS teller, q.text AS question, q.track,
-            (SELECT s.id FROM subjects s WHERE s.person_id = a.person_id) AS teller_subject
+            (SELECT s.id FROM subjects s WHERE s.person_id = a.person_id) AS teller_subject,
+            (SELECT group_concat(ph.id) FROM photos ph WHERE ph.answer_id = a.id AND ph.removed_at IS NULL) AS photo_ids,
+            (SELECT pr.name FROM people pr WHERE pr.id = a.recorded_by) AS recorded_by_name
      FROM answers a JOIN people p ON p.id = a.person_id JOIN questions q ON q.id = a.question_id
      WHERE ${where} AND (a.body != '' OR a.audio_key IS NOT NULL)
      ORDER BY a.day DESC, a.id DESC LIMIT ${Number(limit)}`
@@ -413,6 +415,8 @@ async function stories(env, k, familyId, where, args, limit) {
   ).bind(familyId, ...ids).all();
   const said = await env.DB.prepare(`SELECT answer_id, text FROM quotes WHERE family_id = ? AND answer_id IN (${marks}) ORDER BY id`).bind(familyId, ...ids).all();
   return rows.results.map((a) => ({
+    photos: String(a.photo_ids || '').split(',').filter(Boolean).map((id) => ({ id: Number(id), url: '/photo/' + id })),
+    recordedBy: a.recorded_by_name || null,
     id: a.id, day: a.day, body: a.body, teller: a.teller, tellerId: a.teller_subject, personId: a.person_id,
     question: a.question, trackName: k.TRACKS[a.track] || a.track,
     audioUrl: a.audio_key ? `/audio/${a.id}?v=${encodeURIComponent(a.audio_key.slice(-24))}` : null,
