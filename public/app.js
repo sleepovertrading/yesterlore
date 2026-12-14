@@ -317,7 +317,7 @@
     const showNames = (out) => {
       box.innerHTML = `<h2>${esc(out.family)}</h2><p>Who are you? Tap your name.</p>
         <ul class="people who">${out.people.map((p) => `<li><button class="rowlink" data-who="${p.id}" data-lock="${p.lock}" data-name="${esc(p.name)}" ${p.lock === 'link' ? 'disabled' : ''}>
-          <strong>${esc(p.name)}</strong>${p.lock === 'link' ? '<span class="muted">Organizer: open your private link once, then choose a password in Settings.</span>' : p.lock === 'password' ? '<span class="muted">Has a password</span>' : ''}</button></li>`).join('')}</ul>
+          <strong>${esc(p.name)}</strong>${p.lock === 'link' ? '<span class="muted">Organizer who has not finished setting up. Open your private link, or use "I am an organizer and lost my link" below.</span>' : p.lock === 'password' ? '<span class="muted">Has a password</span>' : ''}</button></li>`).join('')}</ul>
         <p class="error" id="who-error" role="alert"></p>
         <button class="link" id="other-family">Use a different family code</button>`;
       document.getElementById('other-family').addEventListener('click', renderSignedOut);
@@ -332,7 +332,9 @@
         <label>Your password<input name="password" type="password" required autocomplete="current-password"></label>
         <button class="btn primary" type="submit">Sign in</button>
         <p class="error" id="pw-error" role="alert"></p>
-        <p class="muted tip">Forgot it? An organizer in your family can clear it in Settings, and then you only tap your name.</p>
+        <p class="muted tip">${(out.people.find((x) => x.id === id) || {}).organizer
+          ? 'Forgot it? Go back and choose "I am an organizer and lost my link" to use your family\'s recovery code, or ask another organizer to clear it in Settings.'
+          : 'Forgot it? An organizer in your family can clear it in Settings, and then you only tap your name.'}</p>
         <button class="link" type="button" id="not-me">I am someone else</button></form>`;
       document.getElementById('not-me').addEventListener('click', () => showNames(out));
       document.getElementById('pw-in').addEventListener('submit', async (e) => {
@@ -515,7 +517,7 @@
       ['It all comes together', `Everyone's answers gather under Family: every story told by or about each person, direct quotes in their exact words, and story books written from what ${me.family} has said.`],
       ['Only your family', `Only the people in ${me.family} can read or hear these stories. They are never sold and never used for advertising.`],
       ['Keep it close', 'Add Yesterlore to your home screen and turn on the daily reminder in Settings, so the question finds you.'],
-      ['On another phone or computer', "Go to yesterlore.com, enter your family's code and tap your name. The code is in Settings."],
+      ['On another phone or computer', `Go to yesterlore.com, enter your family's code, ${me.familyCode || 'which is in Settings'}, and tap your name. The code is always in Settings.`],
     ];
     if (me.isAdmin) parts.push(['You are an organizer', 'In Settings you can add relatives and send each one their own private link, write story books, and download a copy of everything.']);
     return `<main class="page narrow about">
@@ -527,11 +529,56 @@
       <p class="foot">${promiseLink}</p></main>`;
   }
 
+  /* ---------- organizer setup: the family code and a password, before anything else ---------- */
+
+  function viewSetup() {
+    const me = state.me;
+    return `<main class="page narrow about">
+      <span class="brand small">Yesterlore</span>
+      <h1 class="hello welcome-hello">Two things before you start, ${esc(me.name)}.</h1>
+      <p class="lede">You are an organizer for ${esc(me.family)}. Do these now and you can get in from any phone or computer.</p>
+      <section class="card"><h2>1. Keep your family's code</h2>
+        <p>Everyone in the family signs in with this code. Write it down, or send it to yourself.</p>
+        <p class="code">${esc(me.familyCode || '')}</p>
+        <button class="btn" data-act="share-code">Send the code to myself</button>
+      </section>
+      <section class="card"><h2>2. Choose your password</h2>
+        <p class="muted">Organizers need one, because you can add and remove people and download everything.</p>
+        <form id="set-password">
+          <input type="text" name="username" autocomplete="username" value="${esc(me.name + ' (' + me.family + ')')}" hidden>
+          <label>Password<input name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters"></label>
+          <button class="btn primary" type="submit">Save and continue</button>
+          <p class="error" id="setup-error" role="alert"></p>
+        </form>
+      </section></main>`;
+  }
+
+  function viewSetupDone() {
+    const me = state.me;
+    return `<main class="page narrow about">
+      <span class="brand small">Yesterlore</span>
+      <h1 class="hello welcome-hello">You are set.</h1>
+      <p class="lede">From now on, this is how you get in on any device.</p>
+      <section class="card"><ol class="steps">
+        <li>Go to <strong>yesterlore.com</strong></li>
+        <li>Enter the family code: <strong>${esc(me.familyCode || '')}</strong></li>
+        <li>Tap your name: <strong>${esc(me.name)}</strong></li>
+        <li>Enter your password</li></ol>
+        <p class="muted">The rest of the family does the same, and only needs a password if they choose one. The code is always in Settings.</p>
+        <button class="btn" data-act="share-steps">Send these steps to myself</button>
+      </section>
+      <button class="btn primary" data-act="setup-finish">Go to today's question</button></main>`;
+  }
+
   /* ---------- main render ---------- */
 
   function render() {
     if (!state.me) return;
     if (state.welcome) { app.innerHTML = viewWelcome(); return; }
+    // An organizer cannot go further until they have seen the family code and chosen a password. Without both,
+    // they are locked out the moment they pick up another device, and then so is everyone who depends on them.
+    if (state.me.isAdmin && !state.me.hasPassword) { app.innerHTML = viewSetup(); return; }
+    if (state.setupDone) { app.innerHTML = viewSetupDone(); return; }
     const keep = captureFocus();
     app.innerHTML = `
       <header class="top">
@@ -1388,6 +1435,10 @@
       if (act === 'share-code') return shareText(
         `To open our family's Yesterlore on any phone or computer, go to yesterlore.com, enter our family code ${state.me.familyCode}, and tap your name.`,
         'Copied. Paste it into a message.');
+      if (act === 'share-steps') return shareText(
+        `How I sign in to our family's Yesterlore on any device: go to yesterlore.com, enter the family code ${state.me.familyCode}, tap my name (${state.me.name}), and enter my password.`,
+        'Copied. Paste it into a note or a message to yourself.');
+      if (act === 'setup-finish') { state.setupDone = false; state.tab = 'today'; render(); return window.scrollTo(0, 0); }
       if (act === 'new-code') {
         if (!window.confirm('Change the family code? The old code stops working. Nobody already signed in is affected, but tell the family the new one.')) return;
         state.me.familyCode = (await api('/api/family/access-code', { method: 'POST', json: {} })).accessCode;
@@ -1521,9 +1572,11 @@
     if (e.target.id === 'set-password') {
       e.preventDefault();
       try {
+        const firstTime = state.me.isAdmin && !state.me.hasPassword;
         await api('/api/me/password', { method: 'POST', json: { password: String(new FormData(e.target).get('password')) } });
-        state.me.hasPassword = true; flash('Password saved. Use it with your family code on any device.');
-      } catch (err) { flash(err.message); }
+        state.me.hasPassword = true;
+        if (firstTime) { state.setupDone = true; render(); window.scrollTo(0, 0); } else flash('Password saved. Use it with your family code on any device.');
+      } catch (err) { const box = document.getElementById('setup-error'); if (box) box.textContent = err.message; else flash(err.message); }
       return;
     }
     if (e.target.id === 'add-person') {
