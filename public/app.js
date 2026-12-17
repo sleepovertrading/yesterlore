@@ -564,12 +564,12 @@
       <span class="brand small">Yesterlore</span>
       <h1 class="hello welcome-hello">Two things before you start, ${esc(me.name)}.</h1>
       <p class="lede">You are an organizer for ${esc(me.family)}. Do these now and you can get in from any phone or computer.</p>
-      <section class="card"><h2>1. Keep your family's code</h2>
+      <section class="card"><h2>Keep your family's code</h2>
         <p>Everyone in the family signs in with this code. Send yourself the family link, which has the code inside it, or write the code down.</p>
         <p class="code">${esc(me.familyCode || '')}</p>
         <button class="btn" data-act="share-code">Send the family link to myself</button>
       </section>
-      <section class="card"><h2>2. Choose your password</h2>
+      <section class="card"><h2>Choose your password</h2>
         <p class="muted">Organizers need one, because you can add and remove people and download everything.</p>
         <form id="set-password">
           <input type="text" name="username" autocomplete="username" value="${esc(me.name + ' (' + me.family + ')')}" hidden>
@@ -650,9 +650,9 @@
     const today = esc(new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }));
     const others = (state.tellers || []).filter((x) => !x.you);
     const head = state.forId
-      ? `<p class="date">${today}</p><h1 class="hello">Recording for ${esc(state.forName)}.</h1>
+      ? `<h1 class="hello">Recording for ${esc(state.forName)}.</h1><p class="date">${today}</p>
          <p class="muted count">These are ${esc(state.forName)}'s questions, and the story is filed under their name. <button class="link" data-act="for-clear">Back to my own questions</button></p>${waitingCard()}`
-      : `<p class="date">${today}</p><h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1>${streakLine()}
+      : `<h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1><p class="date">${today}</p>${streakLine()}
          ${state.forPick ? `<section class="card quiet"><h3>Who are you recording for?</h3>
             ${others.length ? `<p class="muted">Sit with them, read the question aloud, and record their answer or type it. It is saved under their name.</p>
               <div class="row">${others.map((x) => `<button class="btn small" data-act="for-set" data-id="${x.id}" data-name="${esc(x.name)}">${esc(x.name)}</button>`).join('')}<button class="link" data-act="for-cancel">Cancel</button></div>`
@@ -663,7 +663,7 @@
     }
     const p = t.prompt;
     const a = t.answer;
-    const question = `<p class="track">${p.askedBy ? esc(p.askedBy) + ' asks' : esc(p.trackName)}</p><h2 class="question">${esc(p.question)}</h2>`;
+    const question = `<h2 class="question">${esc(p.question)}</h2><p class="track">${p.askedBy ? 'Asked by ' + esc(p.askedBy) : esc(p.trackName)}</p>`;
 
     if (p.status === 'skipped') {
       return `${head}<section class="card indexed">${question}
@@ -856,9 +856,8 @@
     return `<h1 class="hello">My stories</h1><p class="muted count">${state.stories.length} ${state.stories.length === 1 ? 'answer' : 'answers'} so far</p>` +
       state.stories.map((s) => `
         <article class="card indexed story">
-          <p class="track">${esc(s.trackName)}</p>
-          <p class="when">${esc(niceDayYear(s.day))}${s.recordedBy ? ', recorded by ' + esc(s.recordedBy) : ''}</p>
           <h2 class="question small">${esc(s.question)}</h2>
+          <p class="when">${esc(niceDayYear(s.day))}, ${esc(s.trackName)}${s.recordedBy ? ', recorded by ' + esc(s.recordedBy) : ''}</p>
           ${photoBlock(s, true)}
           ${s.hasAudio ? `<audio controls preload="none" src="${esc(s.audioUrl)}"></audio>` : ''}
           ${s.earlier && s.earlier.length ? `<details class="earlier"><summary>${s.earlier.length === 1 ? '1 earlier recording' : s.earlier.length + ' earlier recordings'}</summary>
@@ -963,9 +962,8 @@
   function familyStory(s) {
     const mine = s.personId === state.me.id || state.me.isAdmin;
     return `<article class="card indexed story">
-      <p class="track">${esc(s.trackName)}</p>
-      <p class="when">${s.tellerId ? `<button class="link plain" data-act="person" data-id="${s.tellerId}">${esc(s.teller)}</button>` : esc(s.teller)}, ${esc(niceDayYear(s.day))}${s.recordedBy ? ', recorded by ' + esc(s.recordedBy) : ''}</p>
       <h2 class="question small">${esc(s.question)}</h2>
+      <p class="when">${s.tellerId ? `<button class="link plain" data-act="person" data-id="${s.tellerId}">${esc(s.teller)}</button>` : esc(s.teller)}, ${esc(niceDayYear(s.day))}${s.recordedBy ? ', recorded by ' + esc(s.recordedBy) : ''}</p>
       ${photoBlock(s, false)}
       ${s.audioUrl ? `<audio controls preload="none" src="${esc(s.audioUrl)}"></audio>` : ''}
       ${s.body ? `<div class="body">${esc(s.body).replace(/\n/g, '<br>')}</div>` : '<p class="muted">Recording only, no written words yet.</p>'}
