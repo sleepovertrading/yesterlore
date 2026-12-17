@@ -53,7 +53,16 @@ export async function together(k, request, env, ctx, url, path, method, me) {
       `SELECT COUNT(*) AS n FROM answers WHERE family_id = ? AND body != '' AND (tagged_at IS NULL OR tagged_at < updated_at)`
     ).bind(me.family_id).first();
     const quoteCount = await env.DB.prepare('SELECT COUNT(*) AS n FROM quotes WHERE family_id = ?').bind(me.family_id).first();
+    // Who in the family has been telling stories day after day.
+    const members = await env.DB.prepare('SELECT id, name, tz FROM people WHERE family_id = ? AND removed_at IS NULL ORDER BY name LIMIT 40').bind(me.family_id).all();
+    const streaks = [];
+    for (const m of members.results) {
+      const st = await k.streakFor(env, m);
+      if (st.days >= 1) streaks.push({ name: m.name, days: st.days, today: st.today, you: m.id === me.id });
+    }
+    streaks.sort((a, b) => b.days - a.days);
     return json({
+      streaks,
       aiOn,
       canWrite: !!me.is_admin,
       pending: pending.n,
@@ -93,6 +102,120 @@ export async function together(k, request, env, ctx, url, path, method, me) {
   }
 
   // Add someone the family talks about (an ancestor, a neighbor) who is not on Yesterlore themselves.
+  /* the family tree: optional, and anyone in the family can add to it */
+
+  if (path === '/api/family/tree' && method === 'GET') {
+    await ensureMembers(env, me.family_id);
+    return json({ people: await treeList(env, me.family_id) });
+  }
+
+  // Add someone to the tree, or change what the tree says about them. Send only what is changing.
+  //   { id }                       change an existing person; without it a new person is made (name required)
+  //   { bornYear, diedYear, birthplace, parents: [ids], partner: id | null }
+  //   { link: { to: id, as: 'parent' | 'child' | 'partner' } }   place a new person next to an existing one
+  if (path === '/api/family/tree/person' && method === 'POST') {
+    const b = await body(request);
+    await ensureMembers(env, me.family_id);
+    const all = await env.DB.prepare('SELECT id, name, person_id, parent1_id, parent2_id, partner_id FROM subjects WHERE family_id = ?').bind(me.family_id).all();
+    const byId = new Map(all.results.map((r) => [r.id, r]));
+    const inFamily = (v) => { const n = Number(v); if (!byId.has(n)) throw new HttpError(404, 'We could not find that person in your family.'); return n; };
+    const year = (v, what) => {
+      if (v === null || v === '' || v === undefined) return null;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 1000 || n > new Date().getUTCFullYear()) throw new HttpError(400, `Please give the ${what} as a four-digit year, or leave it blank.`);
+      return n;
+    };
+    let id = b.id ? inFamily(b.id) : 0;
+    // Check everything that could be refused before a new person is made, so a refusal never leaves a stray entry.
+    if ('bornYear' in b) year(b.bornYear, 'year they were born');
+    if ('diedYear' in b) year(b.diedYear, 'year they died');
+    if (b.bornYear && b.diedYear && Number(b.diedYear) < Number(b.bornYear)) throw new HttpError(400, 'The year they died is before the year they were born.');
+    if ('parents' in b) (b.parents || []).filter(Boolean).forEach(inFamily);
+    if (b.partner) inFamily(b.partner);
+    if (b.link) {
+      if (!['parent', 'child', 'partner'].includes(b.link.as)) throw new HttpError(400, 'We did not understand how they are related.');
+      const there = byId.get(inFamily(b.link.to));
+      if (b.link.as === 'parent' && [there.parent1_id, there.parent2_id].filter(Boolean).length >= 2) throw new HttpError(400, `${there.name} already has two parents on the tree.`);
+    }
+    if (!id && !clean(b.name, 60)) throw new HttpError(400, 'Please give a name.');
+    const sets = [];
+    const args = [];
+    if (!id || 'name' in b) {
+      const name = clean(b.name, 60);
+      if (!name) throw new HttpError(400, 'Please give a name.');
+      if (id && byId.get(id).person_id) { /* someone who signs in keeps the name they use in the family */ }
+      else if (id) { sets.push('name = ?'); args.push(name); }
+      else {
+        // Someone the stories already mention by this exact name, and who is not on the tree yet, is the same
+        // person: place them rather than making a second "Carmen". Two real people with one name can still be
+        // added, because once the first is on the tree a new entry is made.
+        const same = all.results.filter((r) => r.name.toLowerCase() === name.toLowerCase() && !(b.link && Number(b.link.to) === r.id));
+        const onTree = (r) => r.parent1_id || r.parent2_id || r.partner_id || all.results.some((c) => c.parent1_id === r.id || c.parent2_id === r.id);
+        if (same.length === 1 && !onTree(same[0])) id = same[0].id;
+        else {
+          const made = await env.DB.prepare('INSERT INTO subjects (family_id, name) VALUES (?, ?)').bind(me.family_id, name).run();
+          id = made.meta.last_row_id;
+          byId.set(id, { id, name, person_id: null, parent1_id: null, parent2_id: null, partner_id: null });
+        }
+      }
+    }
+    const self = byId.get(id);
+    if ('bornYear' in b) { sets.push('born_year = ?'); args.push(year(b.bornYear, 'year they were born')); }
+    if ('diedYear' in b) { sets.push('died_year = ?'); args.push(year(b.diedYear, 'year they died')); }
+    if ('bornYear' in b && 'diedYear' in b && b.bornYear && b.diedYear && Number(b.diedYear) < Number(b.bornYear)) throw new HttpError(400, 'The year they died is before the year they were born.');
+    if ('birthplace' in b) { sets.push('birthplace = ?'); args.push(clean(b.birthplace, 120) || null); }
+
+    // A person cannot be their own ancestor. Walk up from a would-be parent and make sure we never meet them.
+    const ancestorOf = (start, target) => {
+      const seen = new Set(); const todo = [start];
+      while (todo.length) {
+        const cur = todo.pop();
+        if (cur === target) return true;
+        if (!cur || seen.has(cur)) continue;
+        seen.add(cur);
+        const row = byId.get(cur);
+        if (row) todo.push(row.parent1_id, row.parent2_id);
+      }
+      return false;
+    };
+    const stmts = [];
+    const setParents = (childId, list) => {
+      const ids = [...new Set((list || []).filter(Boolean).map(inFamily))].slice(0, 2);
+      for (const pid of ids) if (pid === childId || ancestorOf(pid, childId)) throw new HttpError(400, 'That would make someone their own ancestor. Check who is the parent and who is the child.');
+      stmts.push(env.DB.prepare('UPDATE subjects SET parent1_id = ?, parent2_id = ? WHERE id = ? AND family_id = ?').bind(ids[0] || null, ids[1] || null, childId, me.family_id));
+      const row = byId.get(childId); row.parent1_id = ids[0] || null; row.parent2_id = ids[1] || null;
+    };
+    // Partners point at each other. Whoever either of them was paired with before is unpaired.
+    const setPartner = (a, bId) => {
+      const other = bId ? inFamily(bId) : null;
+      if (other === a) throw new HttpError(400, 'Pick someone else as their partner.');
+      stmts.push(env.DB.prepare('UPDATE subjects SET partner_id = NULL WHERE family_id = ? AND (partner_id = ? OR (?3 IS NOT NULL AND partner_id = ?3) OR id = ?2 OR id = ?3)').bind(me.family_id, a, other));
+      if (other) {
+        stmts.push(env.DB.prepare('UPDATE subjects SET partner_id = ? WHERE id = ? AND family_id = ?').bind(other, a, me.family_id));
+        stmts.push(env.DB.prepare('UPDATE subjects SET partner_id = ? WHERE id = ? AND family_id = ?').bind(a, other, me.family_id));
+      }
+    };
+    if ('parents' in b) setParents(id, b.parents);
+    if ('partner' in b) setPartner(id, b.partner);
+    if (b.link && b.link.to) {
+      const to = inFamily(b.link.to);
+      const there = byId.get(to);
+      if (b.link.as === 'parent') {
+        const have = [there.parent1_id, there.parent2_id].filter(Boolean);
+        if (have.length >= 2) throw new HttpError(400, `${there.name} already has two parents on the tree.`);
+        setParents(to, [...have, id]);
+        if (have.length === 1 && !byId.get(have[0]).partner_id && !self.partner_id) setPartner(id, have[0]);
+      } else if (b.link.as === 'child') {
+        setParents(id, [to, there.partner_id]);
+      } else if (b.link.as === 'partner') {
+        setPartner(id, to);
+      } else throw new HttpError(400, 'We did not understand how they are related.');
+    }
+    if (sets.length) stmts.unshift(env.DB.prepare(`UPDATE subjects SET ${sets.join(', ')} WHERE id = ? AND family_id = ?`).bind(...args, id, me.family_id));
+    if (stmts.length) await env.DB.batch(stmts);
+    return json({ ok: true, id, people: await treeList(env, me.family_id) });
+  }
+
   if (path === '/api/family/people' && method === 'POST') {
     const b = await body(request);
     const name = clean(b.name, 60);
@@ -114,6 +237,23 @@ export async function together(k, request, env, ctx, url, path, method, me) {
       await env.DB.batch([
         env.DB.prepare('INSERT OR IGNORE INTO mentions (answer_id, subject_id, source) SELECT answer_id, ?, source FROM mentions WHERE subject_id = ?').bind(into.id, person.id),
         env.DB.prepare('DELETE FROM mentions WHERE subject_id = ?').bind(person.id),
+        // The tree follows the merge: the kept entry takes any year, place, parents or partner it lacked, and
+        // everyone who pointed at the folded entry now points at the kept one.
+        env.DB.prepare(
+          `UPDATE subjects SET born_year = COALESCE(born_year, (SELECT born_year FROM subjects WHERE id = ?2)),
+             died_year = COALESCE(died_year, (SELECT died_year FROM subjects WHERE id = ?2)),
+             birthplace = COALESCE(birthplace, (SELECT birthplace FROM subjects WHERE id = ?2)),
+             parent1_id = COALESCE(parent1_id, (SELECT NULLIF(parent1_id, ?1) FROM subjects WHERE id = ?2)),
+             parent2_id = COALESCE(parent2_id, (SELECT NULLIF(parent2_id, ?1) FROM subjects WHERE id = ?2)),
+             partner_id = COALESCE(partner_id, (SELECT NULLIF(partner_id, ?1) FROM subjects WHERE id = ?2))
+           WHERE id = ?1`
+        ).bind(into.id, person.id),
+        env.DB.prepare('UPDATE subjects SET parent1_id = ?1 WHERE parent1_id = ?2 AND id != ?1').bind(into.id, person.id),
+        env.DB.prepare('UPDATE subjects SET parent2_id = ?1 WHERE parent2_id = ?2 AND id != ?1').bind(into.id, person.id),
+        env.DB.prepare('UPDATE subjects SET partner_id = ?1 WHERE partner_id = ?2 AND id != ?1').bind(into.id, person.id),
+        env.DB.prepare('UPDATE subjects SET parent1_id = NULL WHERE parent1_id = ?').bind(person.id),
+        env.DB.prepare('UPDATE subjects SET parent2_id = NULL WHERE parent2_id = ?').bind(person.id),
+        env.DB.prepare('UPDATE subjects SET partner_id = NULL WHERE partner_id = ?').bind(person.id),
         env.DB.prepare('DELETE FROM subjects WHERE id = ?').bind(person.id),
       ]);
       return json({ ok: true, id: into.id });
@@ -343,6 +483,19 @@ async function ask(env, k, { model, system, user, maxTokens }) {
 }
 
 // Every member of the family on Yesterlore has an entry among the family's people, kept in step with their name.
+// Everyone a family has named, with what the tree knows about them. Nothing here is required.
+export async function treeList(env, familyId) {
+  const rows = await env.DB.prepare(
+    `SELECT s.id, s.name, s.relation, s.person_id, s.born_year, s.died_year, s.birthplace, s.parent1_id, s.parent2_id, s.partner_id
+     FROM subjects s WHERE s.family_id = ? ORDER BY s.born_year IS NULL, s.born_year, s.name`
+  ).bind(familyId).all();
+  return rows.results.map((r) => ({
+    id: r.id, name: r.name, relation: r.relation, member: !!r.person_id,
+    bornYear: r.born_year, diedYear: r.died_year, birthplace: r.birthplace || '',
+    parents: [r.parent1_id, r.parent2_id].filter(Boolean), partner: r.partner_id || null,
+  }));
+}
+
 async function ensureMembers(env, familyId) {
   await env.DB.batch([
     env.DB.prepare(

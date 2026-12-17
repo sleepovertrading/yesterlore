@@ -42,6 +42,8 @@ One Cloudflare Worker serves the site (`public/`) and the API (`src/worker.js`),
 - **Recording for someone else.** On Today, a signed-in relative can switch to another person in the family (`?for=<person>` on the Today and answer routes only, `FOR_PATHS`). The answer and its recordings belong to that person; `answers.recorded_by` says who held the phone.
 - **Asking a relative.** `POST /api/family/ask` stores a question for one person (`questions.asked_by`, source `family`); it is the next question they are given.
 - **Photos.** Up to six per story, resized in the browser, stored in the bucket under `photos/`, served at `/photo/<id>` with a family check, counted toward the family's storage, included in the backup zip. Taking one off sets `photos.removed_at`; the file stays.
+- **Family tree.** Optional. Hangs on `subjects` (born_year, died_year, birthplace, parent1_id, parent2_id, partner_id). Any member can add a parent, partner or child, or fill in years and places; `POST /api/family/tree/person`. Drawn in the browser, oldest at the top. Included in the family download as `tree`.
+- **Streaks.** Days in a row on which a person told a story or recorded one for someone, on their own calendar (`streakFor`). Counted from answers already kept; nothing extra is stored. Shown on Today, on the Family page, in the reminder's title, and as a dot on the installed app's icon.
 - **Each family is separate.** Every query is tied to the signed-in person's family: people, answers, recordings, exports and organizer actions.
 - **Each family has a cap on recording space** (`families.storage_cap_bytes`, 2 GB by default), because all families share one bucket. A recording that would go over is refused with a plain message and stays safe on the phone.
 

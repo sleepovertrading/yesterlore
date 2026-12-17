@@ -11,7 +11,7 @@
 // Many families share the site. Each is started from a single-use invitation made by the site owner, and
 // every read and write is tied to the signed-in person's own family.
 
-import { together, bookPayload } from './together.js';
+import { together, bookPayload, treeList } from './together.js';
 import { BANK } from './question-bank.js';
 
 const COOKIE = 'yl';
@@ -523,7 +523,7 @@ async function api(request, env, ctx, url, path, method) {
   }
 
   // People, quotes and story books: how the family's answers come together (src/together.js).
-  const shared = await together({ json, HttpError, body, clean, TRACKS, requireAdmin }, request, env, ctx, url, path, method, me);
+  const shared = await together({ json, HttpError, body, clean, TRACKS, requireAdmin, streakFor }, request, env, ctx, url, path, method, me);
   if (shared) return shared;
 
   if (path === '/api/me' && method === 'GET') {
@@ -536,6 +536,7 @@ async function api(request, env, ctx, url, path, method) {
       isAdmin: !!me.is_admin,
       hasPassword: !!me.pass_hash,
       familyCode: me.family_code || (await ensureAccessCode(env, me.family_id)),
+      treeStarted: !!(await env.DB.prepare('SELECT 1 AS x FROM subjects WHERE family_id = ? AND (parent1_id IS NOT NULL OR partner_id IS NOT NULL OR born_year IS NOT NULL) LIMIT 1').bind(me.family_id).first()),
       tz: me.tz,
       notifyHour: me.notify_hour,
       devices: subs.n,
@@ -767,7 +768,13 @@ async function api(request, env, ctx, url, path, method) {
   }
 
   if (path === '/api/export' && method === 'GET') {
-    return json(await exportData(env, me, url.origin));
+    const out = await exportData(env, me, url.origin);
+    // Added 2026-12: the family tree, with names in place of ids so it reads on its own.
+    const tree = await treeList(env, me.family_id);
+    const nameOf = new Map(tree.map((t) => [t.id, t.name]));
+    out.tree = tree.filter((t) => t.bornYear || t.diedYear || t.birthplace || t.parents.length || t.partner)
+      .map((t) => ({ name: t.name, bornYear: t.bornYear, diedYear: t.diedYear, birthplace: t.birthplace, parents: t.parents.map((id) => nameOf.get(id)), partner: t.partner ? nameOf.get(t.partner) : null }));
+    return json(out);
   }
 
   /* notifications */
@@ -1051,6 +1058,30 @@ async function promptFor(env, me, url) {
   return prompt;
 }
 
+// A streak is days in a row on which a person told a story, or recorded one for someone else, counted on their own
+// calendar. It stays alive through today if yesterday counted, so nobody loses it before they have had the
+// chance to answer. Counted from what is already kept; nothing extra is stored.
+const localDay = (iso, tz) => localNow(tz, new Date(iso)).day;
+const dayBefore = (day) => new Date(Date.parse(day + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10);
+async function streakFor(env, me) {
+  const rows = await env.DB.prepare(
+    `SELECT created_at FROM answers
+     WHERE ((person_id = ?1 AND recorded_by IS NULL) OR recorded_by = ?1) AND (body != '' OR audio_key IS NOT NULL)
+     ORDER BY id DESC LIMIT 1500`
+  ).bind(me.id).all();
+  const days = new Set(rows.results.map((r) => localDay(r.created_at.replace(' ', 'T') + 'Z', me.tz)));
+  const today = localNow(me.tz).day;
+  let run = 0;
+  for (let d = days.has(today) ? today : dayBefore(today); days.has(d); d = dayBefore(d)) run++;
+  let best = 0;
+  for (const d of days) {
+    let n = 1;
+    for (let x = dayBefore(d); days.has(x); x = dayBefore(x)) n++;
+    if (n > best) best = n;
+  }
+  return { days: run, today: days.has(today), best };
+}
+
 async function answerFor(env, promptId) {
   return env.DB.prepare(
     `SELECT a.*, (SELECT group_concat(ph.id) FROM photos ph WHERE ph.answer_id = a.id AND ph.removed_at IS NULL) AS photo_ids,
@@ -1119,6 +1150,7 @@ async function promptPayload(env, me, promptId) {
     prompt: { id: prompt.id, day, extra: String(prompt.day).length > 10, status: prompt.status, question: q.text, track: q.track, trackName: TRACKS[q.track] || q.track, askedBy: q.asked_by_name || null },
     answer: a ? shapeAnswer({ ...a, question: q.text, track: q.track }, recs) : null,
     todayCount: today.n,
+    streak: await streakFor(env, me),
     canMore: !!a && today.newest === prompt.id && day === localNow(me.tz).day && today.n < MAX_PER_DAY,
   };
 }
