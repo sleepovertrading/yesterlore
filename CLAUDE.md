@@ -41,6 +41,9 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - Recording for someone else: on the paths in `FOR_PATHS` only, `?for=<person>` lets a signed-in relative work on
   another person's questions in the same family; the answer is theirs and `answers.recorded_by` says who held the
   phone. Never widen `FOR_PATHS` to settings, people, sign-in or export. `/photo/*` checks family on every request.
+- The family tree hangs on `subjects` (born_year, died_year, birthplace, parent1_id, parent2_id, partner_id). It is
+  optional, any member may add to it, and nobody is ever deleted from it. Years, places and links are not sent to
+  any outside service (`/about` says so): keep them out of prompts unless Guido asks and `/about` changes with it.
 - Starting a family is by single-use invitation. Do not add open sign-up without Guido asking for it; it needs
   a privacy page, terms, abuse protection and a deletion path first.
 
