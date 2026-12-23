@@ -281,3 +281,38 @@ details.card[open] { padding-bottom: 20px; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } .btn:active { transform: none !important; } }
 @media (max-width: 380px) { .question { font-size: 30px; } .hello { font-size: 34px; } .brand { font-size: 40px; } .booktitle { font-size: 38px; } .timer { font-size: 56px; } .page, .top { padding-left: 20px; padding-right: 20px; } .tree { margin-left: -20px; margin-right: -20px; padding-left: 20px; padding-right: 20px; } }
+
+/* ---- a code to scan: black on white, because cameras need it ---- */
+.scan { margin: 20px 0 0; }
+.scan-code { width: min(100%, 280px); background: #fff; border-radius: var(--r); overflow: hidden; margin: 0 0 12px; }
+.scan-code svg { display: block; width: 100%; height: auto; }
+.card .pull { border-bottom: 0; padding: 8px 0 12px; }
+
+/* ---- the printed book: only a printer, or "Save as PDF", sees this ---- */
+#print { display: none; }
+@media print {
+  @page { margin: 24mm 22mm; }
+  :root { color-scheme: light; }
+  html, body { background: #fff !important; color: #1c1420 !important; }
+  #app, .notice, .tabs { display: none !important; }
+  #print { display: block; font: 12pt/1.6 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; color: #1c1420; }
+  #print h1, #print h2 { font-family: var(--display); font-weight: 400; color: #1c1420; }
+  #print section { break-before: page; }
+  #print section:first-child { break-before: auto; }
+  #print .ptitle { text-align: center; padding-top: 30vh; }
+  #print .ptitle h1 { font-size: 40pt; line-height: 1.05; margin: 0 0 18pt; text-wrap: balance; }
+  #print .ptitle p { font-size: 14pt; margin: 0 0 6pt; }
+  #print .pdate { color: #5d5263; }
+  #print .pcontents h2 { font-size: 22pt; margin: 0 0 14pt; }
+  #print .pcontents ol { margin: 0; padding-left: 1.4em; font-size: 13pt; line-height: 1.9; }
+  #print .pnum { font-size: 11pt; color: #5d5263; margin: 0 0 4pt; }
+  #print .pchapter h2 { font-size: 24pt; line-height: 1.15; margin: 0 0 16pt; text-wrap: balance; break-after: avoid; }
+  #print .pchapter p { margin: 0 0 10pt; orphans: 3; widows: 3; }
+  #print .pphotos { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin: 16pt 0 8pt; }
+  #print .pphotos figure { margin: 0; break-inside: avoid; }
+  #print .pphotos img { display: block; width: 100%; height: auto; border-radius: 0; }
+  #print .pphotos figcaption { font-size: 10pt; color: #5d5263; margin-top: 3pt; }
+  #print .pvoices { font-size: 11pt; color: #5d5263; margin-top: 14pt; }
+  #print .pend { padding-top: 30vh; text-align: center; font-size: 11pt; color: #5d5263; }
+  #print .pend p { max-width: 30em; margin: 0 auto; }
+}
