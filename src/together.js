@@ -12,7 +12,7 @@ const API = 'https://api.anthropic.com/v1/messages';
 // Which Claude models do the work. Either can be changed without touching the code by setting a variable of
 // the same name on the Worker in the Cloudflare dashboard.
 const READ_MODEL = 'claude-haiku-5-5';    // reads one answer for people and quotes
-const WRITE_MODEL = 'claude-sonnet-5-5';  // plans and writes story books
+const WRITE_MODEL = 'claude-sonnet-5-6';  // plans and writes story books
 const TAG_BATCH = 3;                      // answers read per request
 const BOOKS_PER_DAY = 3;                  // per family
 const MIN_STORIES = 3;
