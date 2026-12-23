@@ -555,6 +555,22 @@
 
   // One link for the whole family: it carries the family code, so a relative opens it and taps their name.
   const familyLink = () => location.origin + '/f/' + encodeURIComponent(state.me.familyCode || '');
+  // The family link as a square code to scan. It is drawn on this phone by a small open-source library served
+  // from this site (public/vendor/qrcode.js); the link is never sent to any service to make the picture.
+  let qrLoading = null;
+  const loadQr = () => qrLoading || (qrLoading = new Promise((ok, fail) => {
+    if (window.qrcode) return ok();
+    const sc = document.createElement('script'); sc.src = '/vendor/qrcode.js'; sc.onload = ok;
+    sc.onerror = () => { qrLoading = null; fail(new Error('no code')); };
+    document.head.appendChild(sc);
+  }));
+  async function scanCode(text) {
+    await loadQr();
+    const qr = window.qrcode(0, 'M'); qr.addData(text); qr.make();
+    const n = qr.getModuleCount(); let d = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + 4} ${r + 4}h1v1h-1z`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 8} ${n + 8}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+  }
 
   /* ---------- organizer setup: the family code and a password, before anything else ---------- */
 
@@ -959,6 +975,27 @@
 
   const pull = (q) => `<blockquote class="pull"><p>${esc(q.text)}</p><footer>${esc(q.teller)}${q.day ? ', ' + esc(niceDayYear(q.day)) : ''}</footer></blockquote>`;
 
+  // The last seven days, in a few plain lines. People who have not told a story are invited, never scolded.
+  const listNames = (names) => names.length <= 1 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+  function weekNote(w) {
+    if (!w) return '';
+    const who = w.tellers.map((t) => t.you ? 'you' : t.name);
+    const quiet = w.quiet.filter((q) => !q.you).map((q) => q.name);
+    const mine = w.quiet.some((q) => q.you);
+    const told = w.stories
+      ? `${w.stories} ${w.stories === 1 ? 'story' : 'stories'} from ${listNames(who)}.`
+      : 'No stories yet this week.';
+    const turn = !w.stories ? (mine ? 'Yours could be the first.' : '')
+      : mine && quiet.length ? `Still to come: you, ${listNames(quiet)}.`
+      : mine ? 'Still to come: yours.'
+      : quiet.length ? `Still to come: ${listNames(quiet)}.` : 'Everyone has told one.';
+    return `<section class="card"><h2>This week</h2>
+      <p>${esc((told.charAt(0).toUpperCase() + told.slice(1)) + (turn ? ' ' + turn : ''))}</p>
+      ${w.quote ? `<blockquote class="pull"><p>${esc(w.quote.text)}</p><footer>${esc(w.quote.teller)}</footer></blockquote>` : ''}
+      ${mine ? '<button class="btn" data-act="tab-today">Answer today\'s question</button>' : ''}
+    </section>`;
+  }
+
   function familyStory(s) {
     const mine = s.personId === state.me.id || state.me.isAdmin;
     return `<article class="card indexed story">
@@ -987,6 +1024,7 @@
     return `<h1 class="hello">${esc(state.me.family)}</h1>
       ${f.error ? `<p class="error">${esc(f.error)}</p>` : ''}
       ${f.aiOn && f.pending ? `<p class="muted reading">Reading ${f.pending} new ${f.pending === 1 ? 'story' : 'stories'} for people and quotes…</p>` : ''}
+      ${weekNote(f.week)}
       ${(f.streaks || []).length ? `<section class="card"><h2>Keeping it going</h2>
         <ul class="people">${f.streaks.map((x) => `<li><strong>${esc(x.you ? 'You' : x.name)}</strong><span class="muted">${x.days} ${x.days === 1 ? 'day' : 'days'} in a row${x.today ? '' : ', not yet today'}</span></li>`).join('')}</ul>
       </section>` : ''}
@@ -1181,7 +1219,38 @@
         ${b.chapters.map((c) => `<section><h2>${esc(c.title)}</h2>${chapterHtml(c.body, b.sources)}</section>`).join('')}
       </article>
       ${unfinished ? `<section class="card"><p>${b.chapters.length} of ${b.planned.length} chapters are written.</p>${state.me.isAdmin ? '<button class="btn primary" data-act="book-continue">Keep writing</button>' : ''}</section>` : ''}
-      <div class="row bookactions"><button class="btn" data-act="book-download">Download this book</button><button class="btn" data-act="book-print">Print</button></div>`;
+      <div class="row bookactions"><button class="btn" data-act="book-print">Print, or save as a PDF</button><button class="btn" data-act="book-download">Download this book</button></div>`;
+  }
+
+  // The printed edition: a title page, a list of chapters, each chapter on a fresh page with the photos that go
+  // with it, and a closing note on how it was made. It is laid out in a part of this page that only a printer
+  // (or "Save as PDF") sees, so it works from a home-screen app where new windows are not allowed.
+  function bookPrint(b, family) {
+    const pics = b.sourcePhotos || {};
+    const chapters = b.chapters.map((c, i) => {
+      const ids = [...new Set([...String(c.body).matchAll(/\[\[Q:(\d+)\]\]/g)].map((m) => m[1]))];
+      const voices = [...new Set(ids.map((id) => b.sources[id] && b.sources[id].teller).filter(Boolean))];
+      const photos = ids.flatMap((id) => (pics[id] || []).map((url) => ({ url, teller: b.sources[id] ? b.sources[id].teller : '' }))).slice(0, 6);
+      return `<section class="pchapter"><p class="pnum">Chapter ${i + 1}</p><h2>${esc(c.title)}</h2>${chapterHtml(c.body, b.sources, true)}
+        ${photos.length ? `<div class="pphotos">${photos.map((ph) => `<figure><img src="${esc(ph.url)}" alt=""><figcaption>${ph.teller ? 'From ' + esc(ph.teller) : ''}</figcaption></figure>`).join('')}</div>` : ''}
+        ${voices.length ? `<p class="pvoices">In the words of ${esc(listNames(voices))}.</p>` : ''}</section>`;
+    }).join('');
+    return `<section class="ptitle"><h1>${esc(b.title)}</h1><p>${esc(family)}</p><p class="pdate">${esc(niceDayYear(b.made.slice(0, 10)))}</p></section>
+      ${b.chapters.length > 1 ? `<section class="pcontents"><h2>Chapters</h2><ol>${b.chapters.map((c) => `<li>${esc(c.title)}</li>`).join('')}</ol></section>` : ''}
+      ${chapters}
+      <section class="pend"><p>This book was written from ${esc(family)}'s own answers on Yesterlore. Every line in quotation marks is someone's exact words, checked against what they said. The original answers and recordings are kept as they were told.</p></section>`;
+  }
+  async function printBook() {
+    let el = document.getElementById('print');
+    if (!el) { el = document.createElement('div'); el.id = 'print'; document.body.appendChild(el); }
+    el.innerHTML = bookPrint(state.book, state.me.family);
+    // Wait for the photos, so none print as an empty box. A photo that will not load is left out.
+    await Promise.all([...el.querySelectorAll('img')].map((img) => new Promise((done) => {
+      const drop = () => { const fig = img.closest('figure'); if (fig) fig.remove(); done(); };
+      if (img.complete) return img.naturalWidth ? done() : drop();
+      img.onload = done; img.onerror = drop; setTimeout(done, 8000);
+    })));
+    window.print();
   }
 
   // A book as one file that opens anywhere, used for the download and inside the backup.
@@ -1286,8 +1355,11 @@
         <p class="code">${esc(me.familyCode || '')}</p>
         <div class="row">
           <button class="btn small" data-act="share-code">Send the family link</button>
+          <button class="btn small" data-act="scan-code">${state.scan ? 'Hide the code to scan' : 'Show a code to scan'}</button>
           ${me.isAdmin ? '<button class="link" data-act="new-code">Change the code</button>' : ''}
         </div>
+        ${state.scan ? `<div class="scan"><div class="scan-code" role="img" aria-label="A code to scan that opens your family's Yesterlore">${state.scan}</div>
+          <p class="muted">Sitting together? Point the other phone's camera here. It opens Yesterlore at "tap your name". This square is your family's link, so only show it to family.</p></div>` : ''}
         <form id="set-password" class="inset">
           <h3>${me.hasPassword ? 'Your password' : me.isAdmin ? 'Choose your password' : 'Add a password (optional)'}</h3>
           <p class="${me.isAdmin && !me.hasPassword ? 'error' : 'muted'}">${me.hasPassword ? 'After you tap your name, Yesterlore asks for this password.'
@@ -1539,12 +1611,8 @@
       if (act === 'book') return openBook(id);
       if (act === 'book-continue') return writeBook(state.bookWork ? state.bookWork.id : state.book.id, state.bookWork ? state.bookWork.title : state.book.title);
       if (act === 'book-download') return downloadFile(state.book.title.replace(/[^\w ]+/g, '').trim().replace(/ +/g, '-') + '.html', bookFile(state.book, state.me.family), 'text/html');
-      if (act === 'book-print') {
-        const w = window.open('', '_blank');
-        if (!w) return flash('Your browser blocked the print window. Use Download instead.');
-        w.document.write(bookFile(state.book, state.me.family)); w.document.close(); w.focus(); w.print();
-        return;
-      }
+      if (act === 'book-print') return printBook();
+      if (act === 'tab-today') { state.tab = 'today'; render(); return window.scrollTo(0, 0); }
       if (act === 'add-about' || act === 'not-about') {
         let payload;
         if (act === 'add-about') {
@@ -1555,6 +1623,11 @@
         await api('/api/answers/' + id + '/people', { method: 'POST', json: payload });
         state.family = await api('/api/family');
         if (state.fview.kind === 'person') await openPerson(state.fview.id, true);
+        return render();
+      }
+      if (act === 'scan-code') {
+        if (state.scan) { state.scan = ''; return render(); }
+        try { state.scan = await scanCode(familyLink()); } catch (err) { return flash('The code could not be drawn on this phone. Send the family link instead.'); }
         return render();
       }
       if (act === 'share-code') return shareText(

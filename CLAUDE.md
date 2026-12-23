@@ -44,6 +44,14 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - The family tree hangs on `subjects` (born_year, died_year, birthplace, parent1_id, parent2_id, partner_id). It is
   optional, any member may add to it, and nobody is ever deleted from it. Years, places and links are not sent to
   any outside service (`/about` says so): keep them out of prompts unless Guido asks and `/about` changes with it.
+- The Family page's "This week" note is counted from that family's own stored answers and checked quotes
+  (`week` in `/api/family`). It makes no call to any outside service; keep it that way.
+- The code to scan in Settings is the family link drawn as a square. It is a key like the link itself. It is
+  drawn on the phone by `public/vendor/qrcode.js` (qrcode-generator 1.4.4, MIT, unmodified); never send the
+  link to a service to draw it, and never log it.
+- The printed book (`bookPrint` in `public/app.js`) is laid out on the device and reads only what the book
+  already holds, plus photos on the answers it cites (`sourcePhotos`, family-checked). The downloaded book and
+  the backup (`bookFile`, `/api/export`) are a separate format: do not change them without saying so first.
 - Starting a family is by single-use invitation. Do not add open sign-up without Guido asking for it; it needs
   a privacy page, terms, abuse protection and a deletion path first.
 

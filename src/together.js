@@ -61,7 +61,28 @@ export async function together(k, request, env, ctx, url, path, method, me) {
       if (st.days >= 1) streaks.push({ name: m.name, days: st.days, today: st.today, you: m.id === me.id });
     }
     streaks.sort((a, b) => b.days - a.days);
+    // The last seven days in this family: who told stories, one checked quote, and who has not had a turn.
+    // Counted from what is already stored; nothing is sent anywhere to make it.
+    const since = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+    const told = await env.DB.prepare(
+      `SELECT a.person_id AS id, COUNT(*) AS n FROM answers a
+       WHERE a.family_id = ?1 AND substr(a.day, 1, 10) >= ?2 AND (a.body != '' OR a.audio_key IS NOT NULL) GROUP BY a.person_id`
+    ).bind(me.family_id, since).all();
+    const toldBy = new Map(told.results.map((r) => [r.id, r.n]));
+    const weekQuote = await env.DB.prepare(
+      `SELECT q.text, p.name AS teller FROM quotes q JOIN answers a ON a.id = q.answer_id JOIN people p ON p.id = a.person_id
+       WHERE q.family_id = ?1 AND a.family_id = ?1 AND substr(a.day, 1, 10) >= ?2 ORDER BY a.day DESC, length(q.text) DESC, q.id LIMIT 1`
+    ).bind(me.family_id, since).first();
+    const week = {
+      since,
+      stories: told.results.reduce((n, r) => n + r.n, 0),
+      tellers: members.results.filter((p) => toldBy.has(p.id)).map((p) => ({ name: p.name, stories: toldBy.get(p.id), you: p.id === me.id }))
+        .sort((x, y) => y.stories - x.stories),
+      quiet: members.results.filter((p) => !toldBy.has(p.id)).map((p) => ({ name: p.name, you: p.id === me.id })),
+      quote: weekQuote ? { text: weekQuote.text, teller: weekQuote.teller } : null,
+    };
     return json({
+      week,
       streaks,
       aiOn,
       canWrite: !!me.is_admin,
@@ -425,7 +446,17 @@ ${material}`,
   m = path.match(/^\/api\/books\/(\d+)$/);
   if (m && method === 'GET') {
     const book = await bookFor(env, k, me, Number(m[1]));
-    return json(await bookPayload(env, book));
+    const payload = await bookPayload(env, book);
+    // Photos on the answers this book draws on, for the printed book. Not part of the backup's book format.
+    const ids = Object.keys(payload.sources).map(Number);
+    const pics = ids.length
+      ? await env.DB.prepare(
+          `SELECT id, answer_id FROM photos WHERE family_id = ? AND removed_at IS NULL AND answer_id IN (${ids.map(() => '?').join(',')}) ORDER BY id`
+        ).bind(me.family_id, ...ids).all()
+      : { results: [] };
+    payload.sourcePhotos = {};
+    for (const ph of pics.results) (payload.sourcePhotos[ph.answer_id] = payload.sourcePhotos[ph.answer_id] || []).push('/photo/' + ph.id);
+    return json(payload);
   }
 
   return null;
