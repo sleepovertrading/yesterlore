@@ -220,6 +220,17 @@
     flushDrafts();
   }
 
+  // Days in a row. Shown plainly, never as a scolding: a broken streak simply is not mentioned.
+  const streakLine = () => {
+    const st = state.today && state.today.streak;
+    if (!st || state.forId) return '';
+    // The dot on the app's icon means today's question is waiting; clear it once today is answered.
+    if (st.today && navigator.clearAppBadge) { try { navigator.clearAppBadge(); } catch (e) {} }
+    if (!st.days) return '';
+    const n = st.days;
+    return `<p class="streak"><strong>${n} ${n === 1 ? 'day' : 'days'} in a row</strong>${st.today ? (st.best > n ? `<span>Your longest so far is ${st.best}.</span>` : n >= 2 ? '<span>Your longest yet.</span>' : '') : `<span>Answer today to make it ${n + 1}.</span>`}</p>`;
+  };
+  const treeLater = () => { try { return !!localStorage.getItem('yl-tree-later-' + state.me.id); } catch (e) { return false; } };
   // Recording for someone else: while state.forId is set, Today works on that relative's questions.
   const forQ = (sep) => (state.forId ? sep + 'for=' + state.forId : '');
   async function loadTellers() {
@@ -582,7 +593,8 @@
         <p class="muted">For everyone else it is simpler still: they open the family link and tap their name. Send it to the family from Settings whenever you are ready.</p>
         <button class="btn" data-act="share-steps">Send these steps to myself</button>
       </section>
-      <button class="btn primary" data-act="setup-finish">Go to today's question</button></main>`;
+      <button class="btn primary" data-act="setup-finish">Go to today's question</button>
+      <p class="foot"><button class="link" data-act="tree">Or start the family tree first</button></p></main>`;
   }
 
   /* ---------- main render ---------- */
@@ -640,7 +652,7 @@
     const head = state.forId
       ? `<p class="date">${today}</p><h1 class="hello">Recording for ${esc(state.forName)}.</h1>
          <p class="muted count">These are ${esc(state.forName)}'s questions, and the story is filed under their name. <button class="link" data-act="for-clear">Back to my own questions</button></p>${waitingCard()}`
-      : `<p class="date">${today}</p><h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1>
+      : `<p class="date">${today}</p><h1 class="hello">${greeting()}, ${esc(state.me.name)}.</h1>${streakLine()}
          ${state.forPick ? `<section class="card quiet"><h3>Who are you recording for?</h3>
             ${others.length ? `<p class="muted">Sit with them, read the question aloud, and record their answer or type it. It is saved under their name.</p>
               <div class="row">${others.map((x) => `<button class="btn small" data-act="for-set" data-id="${x.id}" data-name="${esc(x.name)}">${esc(x.name)}</button>`).join('')}<button class="link" data-act="for-cancel">Cancel</button></div>`
@@ -691,7 +703,9 @@
         ${answered ? '' : `<p class="others"><button class="link" data-act="swap">Ask me something else</button><button class="link" data-act="skip">${p.extra ? 'No more today' : 'Skip today'}</button></p>`}
       </section>${a ? photoBlock(a, true) : ''}${answered && !unsaved && t.canMore && rec.phase === 'idle' ? `<section class="card quiet"><h3>Feel like telling more?</h3>
         <p class="muted">One a day is plenty, but you can answer another whenever the mood takes you.</p>
-        <button class="btn" data-act="more">Give me another question</button></section>` : ''}${state.me.isAdmin && !state.me.hasPassword ? `<section class="card quiet"><h3>Sign in on your other devices</h3>
+        <button class="btn" data-act="more">Give me another question</button></section>` : ''}${state.me.isAdmin && !state.me.treeStarted && !state.forId && !treeLater() ? `<section class="card quiet"><h3>Start your family tree</h3>
+        <p class="muted">Optional. Put the family on a tree, with where and when each person was born, so everyone can see who is who.</p>
+        <div class="row"><button class="btn" data-act="tree">Start the tree</button><button class="link" data-act="tree-later">Not now</button></div></section>` : ''}${state.me.isAdmin && !state.me.hasPassword ? `<section class="card quiet"><h3>Sign in on your other devices</h3>
         <p class="muted">Choose a password, and you can get in from any phone or computer with your family code.</p>
         <button class="btn" data-act="to-settings">Choose a password</button></section>` : ''}${reminderCard()}`;
   }
@@ -881,6 +895,8 @@
       'Each family\'s stories are kept apart. Another family cannot see, hear or search yours, and you sign in with your family\'s code (or the family link, which contains it) and your name, or with a private link of your own. Anyone can add a password so that only they can sign in under their name, and organizers always have one. Within a family, a relative who knows the family code could sign in under the name of someone who has not added a password.'],
     ['Stories recorded for someone else, and photos',
       'A relative can sit with someone and record or type their answers for them. The story is filed under the name of the person who told it, and shows who recorded it. A photo added to a story is kept with it, shown only to your family, and included in your backup. Photos are not sent to any outside service. Taking a photo off a story hides it; like a recording, the file itself is kept.'],
+    ['The family tree',
+      'The family tree is optional, and anyone in your family can add to it. The years, birthplaces and family links you put on it are shown only to your family, are included in your backup, and are not sent to any outside service.'],
     ['If an organizer is locked out',
       'Organizers make new links for their own family, and the family\'s recovery code signs an organizer back in. If an organizer loses both, the person who runs Yesterlore can make that organizer a new link when they ask. The old link stops working, and the family\'s organizers see a dated note in Settings every time this happens. This is the one way the person who runs the site could open a family\'s Yesterlore, and it is never done without being asked.'],
     ['You can take everything with you',
@@ -965,6 +981,7 @@
     if (v.kind === 'quotes') return viewQuotes();
     if (v.kind === 'builder') return viewBuilder();
     if (v.kind === 'book') return viewBook();
+    if (v.kind === 'tree') return viewTree();
     const f = state.family;
     if (!f) { loadFamily(); return '<p class="loading">Gathering the family\'s stories…</p>'; }
     if (!state.tellers && !state.tellersAsked) { state.tellersAsked = true; loadTellers().then(() => { if (state.tab === 'family') render(); }); }
@@ -972,6 +989,13 @@
     return `<h1 class="hello">${esc(state.me.family)}</h1>
       ${f.error ? `<p class="error">${esc(f.error)}</p>` : ''}
       ${f.aiOn && f.pending ? `<p class="muted reading">Reading ${f.pending} new ${f.pending === 1 ? 'story' : 'stories'} for people and quotes…</p>` : ''}
+      ${(f.streaks || []).length ? `<section class="card"><h2>Keeping it going</h2>
+        <ul class="people">${f.streaks.map((x) => `<li><strong>${esc(x.you ? 'You' : x.name)}</strong><span class="muted">${x.days} ${x.days === 1 ? 'day' : 'days'} in a row${x.today ? '' : ', not yet today'}</span></li>`).join('')}</ul>
+      </section>` : ''}
+      <section class="card"><h2>Family tree</h2>
+        <p class="muted">${state.me.treeStarted ? 'See who is who, and add to it whenever you learn something.' : 'Optional. Add parents, grandparents and children, with where and when each was born, so everyone can see who is who.'}</p>
+        <button class="btn" data-act="tree">${state.me.treeStarted ? 'Open the family tree' : 'Start the family tree'}</button>
+      </section>
       <section class="card"><h2>Ask someone a question</h2>
         <p class="muted">Write a question for one relative. It becomes their next question, with your name on it.</p>
         ${(state.tellers || []).filter((x) => !x.you).length ? `<form id="ask">
@@ -1001,6 +1025,91 @@
   }
 
   const backHome = `<button class="link back" data-act="family-home">Back to the family</button>`;
+
+  /* ---------- the family tree: optional; anyone in the family can add to it ---------- */
+
+  async function loadTree() {
+    try { state.tree = (await api('/api/family/tree')).people; } catch (err) { state.tree = []; flash(err.message); }
+    if (state.tab === 'family' && state.fview.kind === 'tree') render();
+  }
+  const lifeLine = (p) => (p.bornYear && p.diedYear ? `${p.bornYear} to ${p.diedYear}` : p.bornYear ? `born ${p.bornYear}` : p.diedYear ? `died ${p.diedYear}` : '');
+  const treeChip = (p) => `<button class="tperson${state.treeEdit && state.treeEdit.id === p.id ? ' on' : ''}" data-act="tree-person" data-id="${p.id}">
+    <strong>${esc(p.name)}</strong>${lifeLine(p) ? `<span>${esc(lifeLine(p))}</span>` : ''}${p.birthplace ? `<span>${esc(p.birthplace)}</span>` : ''}</button>`;
+
+  // Lays the family out oldest at the top. A couple sits side by side with their children beneath. Someone with
+  // parents on both sides can only hang under one of them, so under the other they appear as "shown above".
+  function treeLayout(people) {
+    const by = new Map(people.map((p) => [p.id, p]));
+    const hasParents = (p) => p.parents.some((id) => by.has(id));
+    const connected = (p) => hasParents(p) || (p.partner && by.has(p.partner)) || people.some((c) => c.parents.includes(p.id));
+    const placed = new Set();
+    const node = (p, depth) => {
+      placed.add(p.id);
+      const partner = p.partner && by.has(p.partner) && !placed.has(p.partner) ? by.get(p.partner) : null;
+      if (partner) placed.add(partner.id);
+      const ids = [p.id].concat(partner ? [partner.id] : []);
+      const kids = people.filter((c) => c.parents.some((x) => ids.includes(x)));
+      const below = depth > 14 ? '' : kids.map((c) => (placed.has(c.id) ? `<li><span class="tref">${esc(c.name)}, shown above</span></li>` : node(c, depth + 1))).join('');
+      return `<li><div class="tpair">${treeChip(p)}${partner ? treeChip(partner) : ''}</div>${below ? `<ul>${below}</ul>` : ''}</li>`;
+    };
+    let html = '';
+    const marriedIn = (p) => p.partner && by.has(p.partner) && hasParents(by.get(p.partner));
+    for (const p of people) if (connected(p) && !hasParents(p) && !marriedIn(p) && !placed.has(p.id)) html += node(p, 0);
+    for (const p of people) if (connected(p) && !placed.has(p.id)) html += node(p, 0);
+    return { html, loose: people.filter((p) => !placed.has(p.id)) };
+  }
+
+  function treeEditor(people) {
+    const e = state.treeEdit;
+    if (!e) return '';
+    const by = new Map(people.map((p) => [p.id, p]));
+    const yearBox = (name, label, v) => `<label>${label}<input name="${name}" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" value="${v || ''}" placeholder="A year, if you know it"></label>`;
+    if (e.id) {
+      const p = by.get(e.id);
+      if (!p) return '';
+      const pick = (name, label, cur) => `<label>${label}<select name="${name}"><option value="">Not on the tree</option>${people.filter((x) => x.id !== p.id).map((x) => `<option value="${x.id}" ${cur === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`;
+      return `<section class="card quiet" id="tree-editor"><h3>${esc(p.name)}</h3>
+        <div class="row">
+          ${p.parents.length < 2 ? `<button class="btn small" data-act="tree-add" data-as="parent" data-id="${p.id}">Add a parent</button>` : ''}
+          ${p.partner ? '' : `<button class="btn small" data-act="tree-add" data-as="partner" data-id="${p.id}">Add a partner</button>`}
+          <button class="btn small" data-act="tree-add" data-as="child" data-id="${p.id}">Add a child</button>
+        </div>
+        <form id="tree-form" data-id="${p.id}" class="inset">
+          ${p.member ? '' : `<label>Name<input name="name" required maxlength="60" value="${esc(p.name)}"></label>`}
+          ${yearBox('bornYear', 'Born', p.bornYear)}
+          <label>Where they were born<input name="birthplace" maxlength="120" value="${esc(p.birthplace)}" placeholder="A town, a country, whatever you know"></label>
+          ${yearBox('diedYear', 'Died', p.diedYear)}
+          <details class="earlier"><summary>Parents and partner</summary>
+            ${pick('parent1', 'A parent', p.parents[0] || 0)}${pick('parent2', 'Their other parent', p.parents[1] || 0)}${pick('partner', 'Partner', p.partner || 0)}
+          </details>
+          <div class="row"><button class="btn primary" type="submit">Save</button><button class="link" type="button" data-act="tree-close">Close</button>
+            <button class="link" type="button" data-act="person" data-id="${p.id}">See their stories</button></div>
+        </form></section>`;
+    }
+    const to = e.to ? by.get(e.to) : null;
+    const title = !to ? 'Someone new' : e.as === 'parent' ? `A parent of ${to.name}` : e.as === 'partner' ? `${to.name}'s partner` : `A child of ${to.name}`;
+    return `<section class="card quiet" id="tree-editor"><h3>${esc(title)}</h3>
+      <form id="tree-form" data-to="${to ? to.id : ''}" data-as="${esc(e.as || '')}">
+        <label>Name<input name="name" required maxlength="60" placeholder="What the family calls them"></label>
+        ${yearBox('bornYear', 'Born', '')}
+        <label>Where they were born<input name="birthplace" maxlength="120" placeholder="A town, a country, whatever you know"></label>
+        ${yearBox('diedYear', 'Died', '')}
+        <p class="muted tip">Only the name is needed. Leave the rest blank if you are not sure.</p>
+        <div class="row"><button class="btn primary" type="submit">Add to the tree</button><button class="link" type="button" data-act="tree-close">Cancel</button></div>
+      </form></section>`;
+  }
+
+  function viewTree() {
+    if (!state.tree) { loadTree(); return `${backHome}<p class="loading">Drawing the family tree…</p>`; }
+    const people = state.tree;
+    const { html, loose } = treeLayout(people);
+    return `${backHome}<h1 class="hello">Family tree</h1>
+      <p class="muted count">Tap anyone to add their parents, partner or children, or to fill in where and when they were born. All of it is optional, and anyone in the family can add to it.</p>
+      ${treeEditor(people)}
+      ${html ? `<div class="tree"><ul>${html}</ul></div>` : `<p class="muted">Nobody is on the tree yet. Tap your own name below and add a parent, a partner or a child.</p>`}
+      ${loose.length ? `<h2 class="section">Not on the tree yet</h2><div class="tloose">${loose.map(treeChip).join('')}</div>` : ''}
+      <p class="foot"><button class="btn" data-act="tree-add" data-as="" data-id="0">Add someone new</button></p>`;
+  }
 
   function viewPerson() {
     const d = state.person;
@@ -1270,6 +1379,9 @@
   }
 
   // A page that reads like a book and plays the recordings from the folder beside it.
+  const backupTree = (data) => (data.tree && data.tree.length ? `<section><h2>Family tree</h2><ul>${data.tree.map((t) => `<li><strong>${esc(t.name)}</strong>${[
+      t.bornYear ? 'born ' + t.bornYear : '', t.birthplace ? 'in ' + esc(t.birthplace) : '', t.diedYear ? 'died ' + t.diedYear : '',
+      t.parents.length ? 'child of ' + t.parents.map(esc).join(' and ') : '', t.partner ? 'partner of ' + esc(t.partner) : ''].filter(Boolean).map((x) => ', ' + x).join('')}</li>`).join('')}</ul></section>` : '');
   function backupPage(data) {
     const byPerson = new Map();
     for (const a of data.answers) { if (!byPerson.has(a.person)) byPerson.set(a.person, []); byPerson.get(a.person).push(a); }
@@ -1282,7 +1394,7 @@
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(data.family)} · Yesterlore</title>
 <style>body{font:19px/1.6 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#2b1238;background:#fff}h1{font-size:38px;font-weight:600;letter-spacing:-0.04em;margin-bottom:6px}h2{font-size:26px;font-weight:600;letter-spacing:-0.03em;margin-top:56px}h3{font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-0.03em;margin:4px 0 10px}article{margin:0;padding:30px 0;border-top:1px solid #eaeaea}.meta{color:#666;font-size:16px;margin:0}audio{width:100%;margin:8px 0}</style></head>
-<body><h1>${esc(data.family)}</h1><p class="meta">Saved from Yesterlore on ${esc(new Date(data.exportedAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }))}</p>${body}</body></html>`;
+<body><h1>${esc(data.family)}</h1><p class="meta">Saved from Yesterlore on ${esc(new Date(data.exportedAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }))}</p>${backupTree(data)}${body}</body></html>`;
   }
 
   async function downloadBackup() {
@@ -1460,6 +1572,11 @@
         return flash('Your family has a new code.');
       }
       if (act === 'drop-password') { await api('/api/me/password', { method: 'POST', json: { remove: true } }); state.me.hasPassword = false; return flash('Your password was removed.'); }
+      if (act === 'tree') { state.fview = { kind: 'tree' }; state.treeEdit = null; state.tab = 'family'; state.setupDone = false; render(); return window.scrollTo(0, 0); }
+      if (act === 'tree-person') { state.treeEdit = { id }; render(); const box = document.getElementById('tree-editor'); if (box) box.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
+      if (act === 'tree-add') { state.treeEdit = { to: id || 0, as: btn.dataset.as || '' }; render(); const box = document.querySelector('#tree-form input[name=name]'); if (box) box.focus(); return; }
+      if (act === 'tree-close') { state.treeEdit = null; return render(); }
+      if (act === 'tree-later') { try { localStorage.setItem('yl-tree-later-' + state.me.id, '1'); } catch (e2) {} return render(); }
       if (act === 'for-pick') { state.forPick = true; render(); if (!state.tellers) { await loadTellers(); render(); } return; }
       if (act === 'for-cancel') { state.forPick = false; return render(); }
       if (act === 'for-set' || act === 'for-clear') {
@@ -1574,6 +1691,25 @@
         const out = await api('/api/books', { method: 'POST', json: { length: f.get('length'), audience, theme: f.get('theme'), subjectId: Number(f.get('subject')) || undefined } });
         await writeBook(out.id, out.title);
       } catch (err) { state.bookWork = { id: 0, title: 'That did not work', written: 0, chapters: 0, error: err.message }; render(); }
+    }
+    if (e.target.id === 'tree-form') {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const d = e.target.dataset;
+      const send = { bornYear: f.get('bornYear') || null, diedYear: f.get('diedYear') || null, birthplace: String(f.get('birthplace') || '') };
+      if (f.has('name')) send.name = String(f.get('name'));
+      if (d.id) {
+        send.id = Number(d.id);
+        send.parents = [Number(f.get('parent1')) || 0, Number(f.get('parent2')) || 0].filter(Boolean);
+        send.partner = Number(f.get('partner')) || null;
+      } else if (d.to) send.link = { to: Number(d.to), as: d.as };
+      try {
+        const out = await api('/api/family/tree/person', { method: 'POST', json: send });
+        state.tree = out.people; state.me.treeStarted = true; state.family = null;
+        state.treeEdit = d.id ? null : { id: d.to ? Number(d.to) : out.id };
+        flash(d.id ? 'Saved.' : 'Added to the tree.');
+      } catch (err) { flash(err.message); }
+      return;
     }
     if (e.target.id === 'ask') {
       e.preventDefault();
