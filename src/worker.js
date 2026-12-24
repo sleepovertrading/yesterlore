@@ -655,6 +655,9 @@ async function api(request, env, ctx, url, path, method) {
     const b64 = await request.text();
     if (!b64 || b64.length > MAX_TRANSCRIBE_CHARS) throw new HttpError(413, 'That recording is too long to write out automatically. The audio is saved.');
     if (!env.AI) throw new HttpError(503, 'Writing out recordings is not switched on yet. The audio is saved.');
+    // A recording is written out once. A phone that asks again (it never heard our reply) gets the same words
+    // back, and nothing is added to the answer a second time.
+    if (rec.transcript) return json({ text: rec.transcript, ...(await promptPayload(env, me, prompt.id)) });
     let text = '';
     try {
       const out = await env.AI.run(WHISPER, { audio: b64 });
@@ -663,7 +666,11 @@ async function api(request, env, ctx, url, path, method) {
       console.error('transcribe failed', err && err.message);
       throw new HttpError(502, 'We could not write out that recording. The audio is saved, and you can type the words yourself.');
     }
-    await env.DB.prepare('UPDATE recordings SET transcript = ? WHERE id = ?').bind(text, rec.id).run();
+    // Nothing heard: leave the words as they are. Otherwise claim the write-out, so two requests for the same
+    // recording cannot both add it.
+    if (!text) return json({ text, ...(await promptPayload(env, me, prompt.id)) });
+    const claimed = await env.DB.prepare("UPDATE recordings SET transcript = ? WHERE id = ? AND (transcript IS NULL OR transcript = '')").bind(text, rec.id).run();
+    if (!claimed.meta.changes) return json({ text, ...(await promptPayload(env, me, prompt.id)) });
     const existing = await answerFor(env, prompt.id);
     // Only the newest recording changes the written words. An untouched earlier transcript is replaced by
     // the new one; anything the person typed or corrected is kept, with the new words added after it.
@@ -1146,26 +1153,32 @@ async function answerFor(env, promptId) {
   ).bind(promptId).first();
 }
 
-// Changing the written words always files the old version first.
+// Changing the written words always files the old version first. The version filed is whatever is stored at
+// the moment of the change, read inside the same transaction, never what this request read a moment earlier:
+// two saves landing together (a second phone, or a recording being written out while someone types) each file
+// what they replace, so no version can vanish between them.
 async function saveBody(env, answer, text) {
-  if (text === answer.body) return;
-  const stmts = [];
-  if (answer.body) stmts.push(env.DB.prepare('INSERT INTO answer_revisions (answer_id, body) VALUES (?, ?)').bind(answer.id, answer.body));
-  stmts.push(env.DB.prepare("UPDATE answers SET body = ?, updated_at = datetime('now') WHERE id = ?").bind(text, answer.id));
-  await env.DB.batch(stmts);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO answer_revisions (answer_id, body) SELECT id, body FROM answers WHERE id = ?1 AND body != '' AND body != ?2").bind(answer.id, text),
+    env.DB.prepare("UPDATE answers SET body = ?2, updated_at = datetime('now') WHERE id = ?1 AND body != ?2").bind(answer.id, text),
+  ]);
 }
 
 async function upsertAnswer(env, me, prompt, fields) {
-  const existing = await answerFor(env, prompt.id);
+  let existing = await answerFor(env, prompt.id);
+  let made = null;
   if (!existing) {
-    await env.DB.prepare(
+    // Two first saves landing together: one makes the answer, the other finds it made and adds to it below.
+    made = await env.DB.prepare(
       `INSERT INTO answers (recorded_by, prompt_id, person_id, family_id, question_id, day, body, transcript, audio_key, audio_type, audio_bytes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(prompt_id) DO NOTHING`
     ).bind(
       me.recorded_by ?? null, prompt.id, me.id, me.family_id, prompt.question_id, dayOf(prompt.day),
       fields.body || '', fields.transcript ?? null, fields.audio_key ?? null, fields.audio_type ?? null, fields.audio_bytes ?? null
     ).run();
-  } else {
+    if (!made.meta.changes) existing = await answerFor(env, prompt.id);
+  }
+  if (existing) {
     const { body: text, ...rest } = fields;
     const cols = Object.keys(rest);
     if (cols.length) {
@@ -1368,6 +1381,7 @@ async function writeBackup(env) {
     owner_actions: 'SELECT * FROM owner_actions',
     photos: 'SELECT * FROM photos',
     answer_revisions: 'SELECT * FROM answer_revisions',
+    subject_revisions: 'SELECT * FROM subject_revisions',
     subjects: 'SELECT * FROM subjects',
     mentions: 'SELECT * FROM mentions',
     quotes: 'SELECT * FROM quotes',
