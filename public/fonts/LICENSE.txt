@@ -1,4 +1,7 @@
 Fonts in this folder are used under the SIL Open Font License 1.1 (https://openfontlicense.org).
 
-Instrument Serif: Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif).
-Instrument Sans: Copyright 2022 The Instrument Sans Project Authors (https://github.com/Instrument/instrument-sans).
+Literata: Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata).
+Atkinson Hyperlegible Next: Copyright 2020 Braille Institute of America, Inc. (https://www.brailleinstitute.org/freefont).
+
+Files: literata.woff2 and literata-ext.woff2 (variable weight and optical size), atkinson-next.woff2 and
+atkinson-next-ext.woff2 (variable weight), taken unmodified from the Fontsource packages, version 5.3.1.
