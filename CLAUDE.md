@@ -10,6 +10,12 @@ families' relatives, some of them elderly, on phones. What they record cannot be
    first (`answer_revisions`, always through `saveBody`). "Remove" on a person stops their link and keeps their work.
    Photos on stories follow the same rule: taking one off a story sets `photos.removed_at` and hides it; the file stays.
    Do not add a delete path for answers, recordings or bucket objects without Guido asking for it in so many words.
+   The database enforces this itself (migration 0012): triggers refuse any DELETE on `answers`, `recordings`,
+   `answer_revisions`, `photos` and `subject_revisions`, refuse re-pointing a recording or photo at another
+   file, and refuse a change to `answers.body` unless the words being replaced are already filed. `saveBody`
+   files and updates in one transaction, reading the stored words at that moment. Never drop or weaken these
+   triggers. The family tree has a history too: every earlier state of an entry goes to `subject_revisions`
+   by trigger before it changes or is folded into another.
 2. **Continuity.** A family must always be able to get back in and get everything out. Keep working: personal
    links, each family's recovery code, more than one organizer, the backup download (`/api/export` + the zip built
    in `public/app.js`), and the daily database copy in the bucket (`backups/`). If a change would break any of
