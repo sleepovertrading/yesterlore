@@ -277,6 +277,8 @@ details.card[open] { padding-bottom: 20px; }
 .tref { font-size: 16px; color: var(--muted); padding: 10px 6px; white-space: nowrap; }
 .tloose { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
 #tree-editor { scroll-margin-top: 12px; }
+.invite { margin: 16px 0 0 !important; }
+.invite p { margin: 0 0 12px; }
 #tree-editor details.earlier { margin: 0 0 16px; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } .btn:active { transform: none !important; } }

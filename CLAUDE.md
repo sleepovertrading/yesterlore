@@ -44,6 +44,9 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - The family tree hangs on `subjects` (born_year, died_year, birthplace, parent1_id, parent2_id, partner_id). It is
   optional, any member may add to it, and nobody is ever deleted from it. Years, places and links are not sent to
   any outside service (`/about` says so): keep them out of prompts unless Guido asks and `/about` changes with it.
+- Inviting from the tree (`/api/family/tree/person/:id/invite`) makes an account for a name on the tree and
+  ties the two together (`subjects.person_id`). Organizers only, like adding a person; never someone the tree
+  says has died, never someone who already signs in. The link it returns is a key: shared, never logged.
 - The Family page's "This week" note is counted from that family's own stored answers and checked quotes
   (`week` in `/api/family`). It makes no call to any outside service; keep it that way.
 - The code to scan in Settings is the family link drawn as a square. It is a key like the link itself. It is

@@ -837,6 +837,31 @@ async function api(request, env, ctx, url, path, method) {
     return json({ ok: true, link: url.origin + '/k/' + token });
   }
 
+  // Invite someone who is a name on the family tree. Their new account is tied to that tree entry, so the
+  // stories already told about them, their years and their place on the tree are theirs from the first sign-in.
+  // Organizers only, the same as adding a person. Nobody who has died, and nobody who already signs in.
+  m = path.match(/^\/api\/family\/tree\/person\/(\d+)\/invite$/);
+  if (m && method === 'POST') {
+    requireAdmin(me);
+    const sid = Number(m[1]);
+    const s = await env.DB.prepare('SELECT id, name, person_id, died_year FROM subjects WHERE id = ? AND family_id = ?').bind(sid, me.family_id).first();
+    if (!s) throw new HttpError(404, 'We could not find that person on your tree.');
+    if (s.person_id) throw new HttpError(400, s.name + ' is already on Yesterlore. Send their link from Settings.');
+    if (s.died_year) throw new HttpError(400, 'The tree says ' + s.name + ' has died, so there is nobody to invite.');
+    const token = newToken();
+    const done = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO people (family_id, name, token, tz, notify_hour)
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM subjects WHERE id = ?6 AND family_id = ?1 AND person_id IS NULL)`
+      ).bind(me.family_id, s.name, token, me.tz, me.notify_hour, sid),
+      env.DB.prepare(
+        'UPDATE subjects SET person_id = (SELECT id FROM people WHERE token = ?1 AND family_id = ?2) WHERE id = ?3 AND family_id = ?2 AND person_id IS NULL'
+      ).bind(token, me.family_id, sid),
+    ]);
+    if (!done[1].meta.changes) throw new HttpError(409, s.name + ' was just invited by someone else. Send their link from Settings.');
+    return json({ ok: true, name: s.name, link: url.origin + '/k/' + token });
+  }
+
   m = path.match(/^\/api\/people\/(\d+)\/relink$/);
   if (m && method === 'POST') {
     requireAdmin(me);
