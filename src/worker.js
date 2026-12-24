@@ -831,7 +831,31 @@ async function api(request, env, ctx, url, path, method) {
     const b = await body(request);
     const name = clean(b.name, 60);
     if (!name) throw new HttpError(400, 'Please give a name.');
+    // Is this someone the family tree already names? If a living, unlinked tree entry has this exact name, ask
+    // before making a second one. The organizer answers: link to that entry (treeId) or a different person (separate).
+    const named = await env.DB.prepare(
+      `SELECT id, name, born_year, birthplace FROM subjects
+       WHERE family_id = ? AND name = ? COLLATE NOCASE AND person_id IS NULL AND died_year IS NULL ORDER BY id`
+    ).bind(me.family_id, name).all();
+    const treeId = Number(b.treeId) || 0;
+    if (treeId && !named.results.some((r) => r.id === treeId)) throw new HttpError(400, 'That tree entry cannot be linked. Open the tree and invite them from there.');
+    if (named.results.length && !treeId && !b.separate) {
+      return json({ ok: false, ask: 'tree', matches: named.results.map((r) => ({ id: r.id, name: r.name, bornYear: r.born_year, birthplace: r.birthplace || '' })) });
+    }
     const token = newToken();
+    if (treeId) {
+      const done = await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO people (family_id, name, token, tz, notify_hour)
+           SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM subjects WHERE id = ?6 AND family_id = ?1 AND person_id IS NULL)`
+        ).bind(me.family_id, name, token, me.tz, me.notify_hour, treeId),
+        env.DB.prepare(
+          'UPDATE subjects SET person_id = (SELECT id FROM people WHERE token = ?1 AND family_id = ?2) WHERE id = ?3 AND family_id = ?2 AND person_id IS NULL'
+        ).bind(token, me.family_id, treeId),
+      ]);
+      if (!done[1].meta.changes) throw new HttpError(409, name + ' was just linked by someone else. Look under Settings.');
+      return json({ ok: true, linked: true, link: url.origin + '/k/' + token });
+    }
     await env.DB.prepare('INSERT INTO people (family_id, name, token, tz, notify_hour) VALUES (?, ?, ?, ?, ?)')
       .bind(me.family_id, name, token, me.tz, me.notify_hour).run();
     return json({ ok: true, link: url.origin + '/k/' + token });
@@ -848,6 +872,13 @@ async function api(request, env, ctx, url, path, method) {
     if (!s) throw new HttpError(404, 'We could not find that person on your tree.');
     if (s.person_id) throw new HttpError(400, s.name + ' is already on Yesterlore. Send their link from Settings.');
     if (s.died_year) throw new HttpError(400, 'The tree says ' + s.name + ' has died, so there is nobody to invite.');
+    // Someone with this exact name already signs in: ask before making a second account. If they are the same
+    // person, the organizer should combine the two entries instead.
+    const b = await body(request);
+    const twin = await env.DB.prepare(
+      'SELECT id FROM people WHERE family_id = ? AND name = ? COLLATE NOCASE AND removed_at IS NULL LIMIT 1'
+    ).bind(me.family_id, s.name).first();
+    if (twin && !b.separate) return json({ ok: false, ask: 'member', name: s.name });
     const token = newToken();
     const done = await env.DB.batch([
       env.DB.prepare(

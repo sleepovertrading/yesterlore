@@ -47,6 +47,9 @@ families' relatives, some of them elderly, on phones. What they record cannot be
 - Inviting from the tree (`/api/family/tree/person/:id/invite`) makes an account for a name on the tree and
   ties the two together (`subjects.person_id`). Organizers only, like adding a person; never someone the tree
   says has died, never someone who already signs in. The link it returns is a key: shared, never logged.
+  Both ways of adding a person ask before making a duplicate: Settings asks when the name matches a living,
+  unlinked tree entry (`ask: 'tree'`), and the tree invite asks when someone with that name already signs in
+  (`ask: 'member'`). They ask and never decide, because two relatives can share a name.
 - The Family page's "This week" note is counted from that family's own stored answers and checked quotes
   (`week` in `/api/family`). It makes no call to any outside service; keep it that way.
 - The code to scan in Settings is the family link drawn as a square. It is a key like the link itself. It is

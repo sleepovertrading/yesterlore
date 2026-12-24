@@ -1660,7 +1660,11 @@
       if (act === 'tree-add') { state.treeEdit = { to: id || 0, as: btn.dataset.as || '' }; render(); const box = document.querySelector('#tree-form input[name=name]'); if (box) box.focus(); return; }
       if (act === 'tree-close') { state.treeEdit = null; return render(); }
       if (act === 'tree-invite') {
-        const r = await api('/api/family/tree/person/' + id + '/invite', { method: 'POST', json: {} });
+        let r = await api('/api/family/tree/person/' + id + '/invite', { method: 'POST', json: {} });
+        if (r.ask === 'member') {
+          if (!window.confirm(`Someone called ${r.name} already signs in to your family.\n\nIf this is the same person, press Cancel, then open "See their stories" here and combine this entry into them.\n\nIf this is a different ${r.name}, press OK to invite them.`)) return;
+          r = await api('/api/family/tree/person/' + id + '/invite', { method: 'POST', json: { separate: true } });
+        }
         state.treeInvited = { id, name: r.name, link: r.link };
         state.people = null;
         await loadTree(); render();
@@ -1825,9 +1829,21 @@
       e.preventDefault();
       const name = String(new FormData(e.target).get('name')).trim();
       try {
-        await api('/api/people', { method: 'POST', json: { name } });
-        state.people = null;
-        flash(name + ' is added. Tap "Send link" to text them their link.');
+        let r = await api('/api/people', { method: 'POST', json: { name } });
+        if (r.ask === 'tree') {
+          const one = r.matches.length === 1 ? r.matches[0] : null;
+          const about = one ? [one.bornYear ? 'born ' + one.bornYear : '', one.birthplace].filter(Boolean).join(', ') : '';
+          if (one) {
+            const same = window.confirm(`${one.name} is already a name on your family tree${about ? ' (' + about + ')' : ''}.\n\nIs this the same person? Press OK to link them, so there is only one ${one.name}.\n\nPress Cancel if this is a different ${one.name}.`);
+            if (!same && !window.confirm(`Add a second, separate ${name}?`)) return;
+            r = await api('/api/people', { method: 'POST', json: same ? { name, treeId: one.id } : { name, separate: true } });
+          } else {
+            if (!window.confirm(`There is more than one ${name} on your family tree. To link the right one, press Cancel, open the tree and invite them from there.\n\nPress OK only to add another, separate ${name}.`)) return;
+            r = await api('/api/people', { method: 'POST', json: { name, separate: true } });
+          }
+        }
+        state.people = null; state.tree = null;
+        flash(name + (r.linked ? ' is added and linked to the family tree.' : ' is added.') + ' Tap "Send link" to text them their link.');
       } catch (err) { flash(err.message); }
     }
   });
