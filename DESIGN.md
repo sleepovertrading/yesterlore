@@ -1,20 +1,18 @@
 # Yesterlore: design rules
 
 For relatives, some elderly, on phones. The app should read like a page from the family's own book, not like
-software. These rules were reset on 2026-12-23 at Guido's request ("no buttons, nothing that looks AI"), checked
+software. These rules were reset on 2026-12-23 at Guido's request ("nothing that looks AI"; buttons are fine if they are distinct), checked
 against the Impeccable list (impeccable.style/slop). `public/styles.css` follows them; keep it that way.
 
 - **One page colour.** Aubergine `--bg`, warm cream `--fg`. No gradients, glow, blur or shadows.
-- **Nothing is drawn as a box or a button.** No fills, no outlines, no pills, no rounded corners (`--r` is 0).
-  Content sits on the page with space and a hairline between sections. The callout (`.card.quiet`) is set
-  apart by a rule above and below, not a fill.
-- **What you can tap is an underlined word or phrase.** Every action is text with an underline, at least 48px
-  tall to the finger even though nothing is drawn around it. The one main action on a screen is blush, bold,
-  with a heavier underline. The current tab is cream and bold.
+- **No boxes, fills or rounded corners for content** (`--r` is 0). Content sits on the page with space and a
+  hairline between sections. The callout (`.card.quiet`) is set apart by a rule above and below, not a fill.
+- **Buttons are bookplates.** Square, a double rule (one rule, a gap, a fainter rule), the label in the book
+  face. The one main action on a screen is filled blush. Record is filled coral with a dot. Never rounded,
+  never a shadow. Lesser actions (links, the chips under a story, names on the tree) are underlined words.
 - **What you type in is a ruled line.** Fields have a bottom rule only; the answer box has a rule above and
   below. Labels are always visible above the field. Focus turns the rule blush.
-- **Recording is the only thing with a mark.** A coral dot and the coral words "Record your answer". Coral
-  means recording or something gone wrong, nothing else. Nothing pulses.
+- **Coral means recording** or something gone wrong, nothing else. Nothing pulses.
 - **Two typefaces, each with one job.** Literata, a book face, for headings, questions, quotes, and people's
   own words (stories, books, the answer box). Atkinson Hyperlegible Next, drawn for readers with low vision,
   for everything read as interface. Upright only: no italics. No small label above a heading.

@@ -1,9 +1,9 @@
 /* Yesterlore. The rules for this file are in DESIGN.md; read it before changing anything here.
-   In short: one deep aubergine page, warm cream type, and nothing drawn as a box or a button.
-   Literata, a book face, carries headings, questions and people's own words. Atkinson Hyperlegible Next, drawn
-   for readers with low vision, carries everything you read as interface. Things you can tap are underlined words.
-   Things you type in are a ruled line. Blush marks the one main action; coral means recording and nothing else.
-   No rounded corners, no fills, no shadows, no text under 16px. Both typefaces are served from this site. */
+   In short: one deep aubergine page, warm cream type, no boxes or rounded corners.
+   Literata, a book face, carries headings, questions, button labels and people's own words. Atkinson
+   Hyperlegible Next, drawn for readers with low vision, carries everything else. Buttons are bookplates: square,
+   with a double rule. Things you type in are a ruled line. Blush fills the one main action; coral means
+   recording and nothing else. No shadows, no text under 16px. Both typefaces are served from this site. */
 
 @font-face { font-family: "Literata"; src: url("/fonts/literata.woff2") format("woff2"); font-weight: 200 900; font-style: normal; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Literata"; src: url("/fonts/literata-ext.woff2") format("woff2"); font-weight: 200 900; font-style: normal; font-display: swap; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
@@ -136,24 +136,25 @@ input[type=checkbox], input[type=radio], input[type=file] { -webkit-appearance: 
 
 /* Buttons: one filled blush button per screen for the main action; every other button is a quiet fill. */
 .btn {
-  display: inline-flex; align-items: center; justify-content: flex-start;
-  font: 500 18px/1.3 var(--text); cursor: pointer; text-align: left;
-  min-height: 48px; padding: 10px 0; border: 0; background: none; color: var(--fg);
-  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 5px; text-decoration-color: var(--faint);
-  -webkit-tap-highlight-color: transparent; transition: opacity 0.12s;
+  display: inline-flex; align-items: center; justify-content: center; text-align: center;
+  font: 500 18px/1.25 var(--display); letter-spacing: 0.005em; cursor: pointer;
+  min-height: 52px; padding: 11px 22px; margin: 4px; color: var(--fg); background: none;
+  border: 1px solid var(--edge); border-radius: 0;
+  box-shadow: 0 0 0 3px var(--bg), 0 0 0 4px var(--line);   /* the second, fainter rule */
+  -webkit-tap-highlight-color: transparent; transition: transform 0.1s ease-out, background-color 0.15s;
 }
 
-.btn.primary { color: var(--accent); font-weight: 700; text-decoration-color: var(--accent); text-decoration-thickness: 2px; margin-top: 8px; }
-.btn.small { font-size: 17px; }
-.btn:disabled { opacity: 0.45; cursor: default; text-decoration: none; }
-.btn:active:not(:disabled) { opacity: 0.6; }
+.btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); box-shadow: 0 0 0 3px var(--bg), 0 0 0 4px var(--accent); font-weight: 600; width: calc(100% - 8px); margin-top: 14px; }
+.btn.small { min-height: 44px; padding: 8px 16px; font-size: 16px; }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn:active:not(:disabled) { transform: translateY(1px); }
 .link { font: inherit; font-weight: 500; background: none; border: 0; padding: 10px 2px; color: var(--fg); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; text-decoration-color: var(--faint); cursor: pointer; min-height: 44px; }
 a.link { display: inline-flex; align-items: center; }
 .link.danger, .others .link, .foot .link { color: var(--muted); font-weight: 400; }
 .link.plain { padding: 0; min-height: 0; }
 .others { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px 28px; margin: 12px 0 0 !important; }
-.row { display: flex; flex-wrap: wrap; gap: 0 28px; align-items: center; }
-.row .btn.primary { margin-top: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; }
+.row .btn.primary { width: auto; margin-top: 4px; }
 .row.add { align-items: flex-end; margin-top: 20px; }
 .row.add label { margin: 0; }
 .grow { flex: 1 1 200px; }
@@ -162,12 +163,12 @@ a.link { display: inline-flex; align-items: center; }
 .foot .link { font-size: 16px; font-family: var(--text); }
 
 /* ---- recording: coral appears here and nowhere else ---- */
-.recorder { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-.btn.record { color: var(--rec); font: 500 26px/1.2 var(--display); text-decoration-color: var(--rec); min-height: 64px; }
-.btn.record::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: var(--rec); margin-right: 14px; flex: none; }
-.btn.record.stop { color: var(--fg); text-decoration-color: var(--fg); }
-.btn.record.stop::before { border-radius: 0; background: var(--fg); }
-.recorder.live { align-items: flex-start; padding: 8px 0 0; }
+.recorder { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.btn.record { background: var(--rec); color: var(--bg); border-color: var(--rec); box-shadow: 0 0 0 3px var(--bg), 0 0 0 4px var(--rec); font-size: 22px; font-weight: 600; min-height: 68px; width: calc(100% - 8px); }
+.btn.record::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); margin-right: 14px; flex: none; }
+.btn.record.stop { background: var(--fg); color: var(--bg); border-color: var(--fg); box-shadow: 0 0 0 3px var(--bg), 0 0 0 4px var(--fg); }
+.btn.record.stop::before { border-radius: 0; background: var(--bg); }
+.recorder.live { align-items: stretch; padding: 8px 0 0; }
 
 /* The running clock shows that it is recording; the dot beside it is steady. */
 .timer { font: 500 64px/1 var(--text); margin: 0 0 12px !important; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 16px; }
